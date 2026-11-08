@@ -2,7 +2,7 @@ import { initializeApp } from "firebase/app";
 import { getAnalytics } from "firebase/analytics";
 import { getFirestore } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
-import { getAuth, GoogleAuthProvider } from "firebase/auth";
+import { getAuth, GoogleAuthProvider, setPersistence, browserLocalPersistence } from "firebase/auth";
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -28,6 +28,14 @@ const storage = getStorage(app);
 
 // Inicializar Authentication (Google / Gmail)
 const auth = getAuth(app);
+
+// Persistencia local explícita: garantiza que la sesión sobreviva recargas y
+// cierres de app en móviles cuando el navegador permite storage (si está
+// bloqueado por ITP/in-app browser, Firebase degrada a session/memory solos).
+setPersistence(auth, browserLocalPersistence).catch((e) =>
+  console.warn("Persistencia de sesión limitada por el navegador:", e?.code || e)
+);
+
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
   prompt: 'select_account'

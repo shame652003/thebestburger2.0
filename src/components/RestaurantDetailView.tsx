@@ -3,6 +3,8 @@ import { motion } from 'motion/react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Swal from 'sweetalert2';
+import { FullScreenLoader } from './FullScreenLoader';
+import { InAppBrowserNotice } from './InAppBrowserNotice';
 import { Restaurante, CriteriosVoto, CodigoVoto, UsuarioAuth } from '../types';
 import { 
   ArrowLeft, 
@@ -670,6 +672,9 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
 
   return (
     <div ref={detailRef} className="min-h-screen bg-black/60 backdrop-blur-[2px] text-[#FFF9ED] py-6 sm:py-10">
+      {isSubmittingAuth && emailAuthMode === 'register' && (
+        <FullScreenLoader label="Creando tu cuenta de comensal..." />
+      )}
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
         
         {/* Top Breadcrumb & Back Bar */}
@@ -1061,6 +1066,9 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
                           </p>
                         </div>
                       </div>
+
+                      {/* AVISO: navegador integrado de WhatsApp/Instagram bloquea el login */}
+                      <InAppBrowserNotice />
 
                       {/* PRIMARY OPTION: GOOGLE FAST TRACK (1-CLICK, ULTRA-RÁPIDO) */}
                       <div className="p-3 sm:p-3.5 rounded-xl bg-stone-900/80 border border-stone-800 space-y-2">

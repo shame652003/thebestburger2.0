@@ -10,6 +10,7 @@ import { AdminPortalView } from './components/AdminPortalView';
 import { SponsorCheckinView } from './components/SponsorCheckinView';
 import { Footer } from './components/Footer';
 import { LavaLampBackground } from './components/LavaLampBackground';
+import { FullScreenLoader } from './components/FullScreenLoader';
 import { Restaurante, Patrocinador, EstadisticasEvento, UsuarioAuth } from './types';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import { 
@@ -43,6 +44,7 @@ export default function App() {
   // Active section tracker for public view
   const [activeSection, setActiveSection] = useState('hero');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isLoadingData, setIsLoadingData] = useState(true);
 
   const refreshData = async () => {
     // 1. Obtener de Firebase
@@ -53,6 +55,7 @@ export default function App() {
     setRestaurantes(dataRestaurantes);
     setStats(dataStats);
     setPatrocinadores(dataPatrocinadores);
+    setIsLoadingData(false);
   };
 
   // Sync state from URL query parameters (e.g. ?restaurante=id, ?patrocinador=id o ruta secreta ?comite)
@@ -101,6 +104,14 @@ export default function App() {
     // comensal (estado heredado de versiones previas), se limpia al arrancar
     purgeAdminLeftoverComensal();
 
+    // Errores silenciosos del login con Google por redirect (móviles/Safari):
+    // getRedirectResult no puede mostrar UI, así que notificamos con un toast
+    const handleAuthRedirectError = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail) showToast(detail);
+    };
+    window.addEventListener('foodfest:auth-redirect-error', handleAuthRedirectError);
+
     // Escucha en tiempo real del estado de estadísticas y revelación de la gala
     const unsubscribeStats = subscribeStatsFirebase((newStats) => {
       setStats(newStats);
@@ -114,6 +125,7 @@ export default function App() {
     window.addEventListener('popstate', handlePopState);
     return () => {
       window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('foodfest:auth-redirect-error', handleAuthRedirectError);
       unsubscribeAuth();
       unsubscribeStats();
     };
@@ -270,8 +282,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Fallback if restaurant ID was invalid */}
-      {currentView === 'restaurant' && !currentRestaurant && (
+      {/* Loading screen while data fetches (prevents false "not found" flash) */}
+      {currentView === 'restaurant' && !currentRestaurant && isLoadingData && (
+        <FullScreenLoader label="Preparando el Festival..." />
+      )}
+
+      {/* Fallback if restaurant ID was invalid (only shown once data finished loading) */}
+      {currentView === 'restaurant' && !currentRestaurant && !isLoadingData && (
         <div className="min-h-[60vh] flex flex-col items-center justify-center p-6 text-center space-y-4 relative z-10">
           <AlertCircle className="w-12 h-12 text-[#A40B03]" />
           <h2 className="text-xl font-bold text-[#FFF9ED]">Participante no encontrado</h2>

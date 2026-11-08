@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Flame, Sparkles, LogOut, UserCheck } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Flame, Sparkles, LogOut, UserCheck, ExternalLink } from 'lucide-react';
 import logoBlanco from '../img/logo blanco.svg';
 import { UsuarioAuth } from '../types';
+import { esNavegadorInApp, abrirEnNavegadorSistema } from '../services/firebaseService';
 
 interface NavbarProps {
   activeSection: string;
@@ -20,6 +21,23 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
+
+  // Close the user menu when clicking/tapping outside of it
+  useEffect(() => {
+    if (!showUserMenu) return;
+    const closeMenu = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.closest('[data-user-menu-root]')) {
+        setShowUserMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', closeMenu);
+    document.addEventListener('touchstart', closeMenu);
+    return () => {
+      document.removeEventListener('mousedown', closeMenu);
+      document.removeEventListener('touchstart', closeMenu);
+    };
+  }, [showUserMenu]);
 
   return (
     <header className="sticky top-0 z-40 backdrop-blur-md bg-black/90 border-b border-[#A40B03]/30 shadow-lg shadow-black/80 transition-all">
@@ -72,38 +90,45 @@ export const Navbar: React.FC<NavbarProps> = ({
           </nav>
 
           {/* Customer Action CTA & Auth Badge */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             {/* User Session Profile / Quick Login */}
             {currentUser ? (
-              <div className="relative">
+              <div data-user-menu-root className="relative shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowUserMenu(!showUserMenu)}
-                  className="flex items-center gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-stone-800 hover:border-emerald-500/50 transition-all cursor-pointer"
+                  className="flex items-center gap-2 p-1 sm:px-3 sm:py-1.5 rounded-full sm:rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-stone-800 hover:border-emerald-500/40 transition-all cursor-pointer active:scale-95 touch-manipulation"
                   title="Ver perfil de comensal"
                 >
-                  {currentUser.photoURL && !avatarError ? (
-                    <img 
-                      src={currentUser.photoURL} 
-                      alt={currentUser.displayName || ''} 
-                      referrerPolicy="no-referrer"
-                      className="w-7 h-7 rounded-full border border-emerald-500/50 object-cover"
-                      onError={() => setAvatarError(true)}
-                    />
-                  ) : (
-                    <div className="w-7 h-7 rounded-full bg-[#A40B03] text-[#FFF9ED] text-xs font-bold flex items-center justify-center">
-                      {(currentUser.displayName || currentUser.email || 'U')[0].toUpperCase()}
-                    </div>
-                  )}
+                  <div className="relative">
+                    {currentUser.photoURL && !avatarError ? (
+                      <img
+                        src={currentUser.photoURL}
+                        alt={currentUser.displayName || ''}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 sm:w-7 sm:h-7 rounded-full object-cover ring-1 ring-emerald-500/60 shadow-[0_0_10px_rgba(16,185,129,0.35)]"
+                        onError={() => setAvatarError(true)}
+                      />
+                    ) : (
+                      <div className="w-9 h-9 sm:w-7 sm:h-7 rounded-full bg-[#A40B03] text-[#FFF9ED] text-xs sm:text-[10px] font-bold flex items-center justify-center ring-1 ring-emerald-500/60 shadow-[0_0_10px_rgba(16,185,129,0.35)]">
+                        {(currentUser.displayName || currentUser.email || 'U')[0].toUpperCase()}
+                      </div>
+                    )}
+                    <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-black" />
+                  </div>
                   <span className="hidden sm:inline text-xs font-semibold text-[#FFF9ED] max-w-[90px] truncate">
                     {currentUser.displayName?.split(' ')[0] || 'Cuenta'}
                   </span>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 </button>
 
                 {/* Dropdown Menu */}
-                {showUserMenu && (
-                  <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-[#0F0F0F] border border-stone-800 shadow-2xl p-3 z-50 space-y-2">
+                <div
+                  className={`absolute right-0 mt-2 w-60 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-[#0F0F0F] border border-stone-800 shadow-2xl p-3 z-50 space-y-2 transition-all duration-200 origin-top-right ${
+                    showUserMenu
+                      ? 'opacity-100 scale-100'
+                      : 'opacity-0 scale-95 pointer-events-none'
+                  }`}
+                >
                     <div className="border-b border-stone-800/80 pb-2">
                       <p className="text-xs font-bold text-[#FFF9ED] truncate">{currentUser.displayName}</p>
                       <p className="text-[10px] text-stone-400 font-mono truncate">{currentUser.email}</p>
@@ -122,14 +147,24 @@ export const Navbar: React.FC<NavbarProps> = ({
                       <LogOut className="w-3.5 h-3.5" />
                       <span>Cerrar sesión</span>
                     </button>
-                  </div>
-                )}
+                </div>
               </div>
             ) : onLogin ? (
+              esNavegadorInApp() ? (
+                <button
+                  type="button"
+                  onClick={abrirEnNavegadorSistema}
+                  className="flex items-center gap-2 p-2.5 sm:px-3.5 sm:py-2 rounded-xl bg-amber-500 text-black text-xs font-extrabold hover:bg-amber-400 transition-all cursor-pointer active:scale-95 touch-manipulation"
+                  title="Abre el Food Fest en Chrome o Safari para iniciar sesión"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span className="hidden sm:inline">Abrir en navegador</span>
+                </button>
+              ) : (
               <button
                 type="button"
                 onClick={onLogin}
-                className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold text-stone-300 hover:text-[#FFF9ED] bg-stone-900/80 hover:bg-stone-800 border border-stone-800 hover:border-stone-700 transition-all cursor-pointer"
+                className="flex items-center justify-center gap-2 p-2.5 sm:px-3.5 sm:py-2 rounded-xl text-xs font-bold text-stone-300 hover:text-[#FFF9ED] bg-stone-900/80 hover:bg-stone-800 border border-stone-800 hover:border-stone-700 transition-all cursor-pointer active:scale-95 touch-manipulation"
                 title="Iniciar sesión con Google"
               >
                 {/* Google Icon */}
@@ -139,8 +174,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z"/>
                   <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"/>
                 </svg>
-                <span>Acceder</span>
+                <span className="hidden sm:inline">Acceder</span>
               </button>
+              )
             ) : null}
 
             <button

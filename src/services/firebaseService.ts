@@ -243,6 +243,29 @@ export const loginWithGoogleRedirect = async (): Promise<void> => {
   await signInWithRedirect(auth, googleProvider);
 };
 
+// Detecta navegadores integrados (WhatsApp / Instagram / Facebook / etc.):
+// bloquean cookies de terceros y storage, impidiendo cualquier flujo OAuth.
+export const esNavegadorInApp = (): boolean => {
+  if (typeof navigator === 'undefined') return false;
+  return /FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|MicroMessenger|Snapchat/i.test(navigator.userAgent);
+};
+
+// Abre la URL en el navegador real del sistema cuando el link se abrió
+// dentro de un in-app browser (Android: intent explícito; fallback: copiar).
+export const abrirEnNavegadorSistema = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const url = window.location.href;
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  try {
+    if (isAndroid) {
+      const intentUrl = `intent://${url.replace(/^https?:\/\//, '')}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(url)};end`;
+      window.location.href = intentUrl;
+      return true;
+    }
+  } catch {}
+  return false;
+};
+
 export const loginWithEmailAndPasswordFirebase = async (
   email: string, 
   password: string
@@ -632,6 +655,20 @@ export const onAuthChange = (callback: (user: UsuarioAuth | null) => void) => {
       }
     }).catch((err) => {
       console.warn("getRedirectResult info/error:", err);
+      // Surfacear el error real volviendo del redirect (visible en UI vía evento)
+      const errorCode = err?.code || '';
+      let msg = err?.message || 'Error al completar el inicio de sesión con Google.';
+      if (errorCode === 'auth/unauthorized-domain') {
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+        msg = `El dominio "${currentHost}" no está autorizado en Firebase. Agrégalo en Authentication > Settings > Dominios autorizados.`;
+      } else if (errorCode === 'auth/web-storage-unsupported' || errorCode === 'auth/operation-not-supported-in-this-environment') {
+        msg = 'Este navegador (o navegador integrado de WhatsApp/Instagram) bloquea el almacenamiento necesario para iniciar sesión. Abre el enlace en Chrome o Safari.';
+      } else if (errorCode === 'auth/network-request-failed') {
+        msg = 'Fallo de red durante el inicio de sesión. Revisa tu conexión e intenta de nuevo.';
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('foodfest:auth-redirect-error', { detail: msg }));
+      }
     });
   }
 

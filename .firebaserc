@@ -1,0 +1,12 @@
+{
+  "projects": {
+    "default": "thebestburger-69e44"
+  },
+  "targets": {
+    "thebestburger-69e44": {
+      "hosting": {
+        "foodfest": ["foodfesteltocuyo"]
+      }
+    }
+  }
+}
