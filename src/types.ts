@@ -26,6 +26,9 @@ export interface Restaurante {
   motivoDescalificacion?: string;
   usuarioAcceso?: string;
   claveAcceso?: string;
+  codigosGeneradosCount?: number;
+  lotesEmergenciaCount?: number;
+  ultimoLoteEmergenciaEn?: string;
 }
 
 export interface RegistroCompraPatrocinador {
@@ -54,6 +57,8 @@ export interface CodigoVoto {
   usadoEn?: string;
   creadoEn: string;
   meseroOMesa?: string;
+  esEmergencia?: boolean;
+  motivoEmergencia?: string;
 }
 
 export interface UsuarioAuth {

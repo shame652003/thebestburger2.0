@@ -43,7 +43,7 @@ export const Footer: React.FC<FooterProps> = () => {
 
         <div className="pt-6 border-t border-stone-900 flex flex-col sm:flex-row items-center justify-between gap-3 text-stone-500 text-[11px]">
           <div>
-            © {new Date().getFullYear()} Food Fest El Tocuyo 2026. Todos los derechos reservados. Ing. Samuel Pereira
+            © {new Date().getFullYear()} Food Fest El Tocuyo 2026. Todos los derechos reservados. Ing. Samuel Pereira , Ing. Jugney Vargas y Lic. Simoney Lucena.
           </div>
           
           <div className="flex flex-col sm:flex-row items-center gap-3 sm:gap-4">

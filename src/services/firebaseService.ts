@@ -12,6 +12,8 @@ import {
   query,
   orderBy,
   limit,
+  where,
+  getCountFromServer,
   increment,
   updateDoc,
   onSnapshot
@@ -1383,72 +1385,239 @@ export const getFraudLogsFirebase = async (): Promise<FraudLogType[]> => {
 // 4. GENERADOR DE CÓDIGOS (BATCH WRITES)
 // ==========================================
 
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+const randomFromAlphabet = (length: number): string => {
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  }
+  return out;
+};
+
+const generateUniqueCodeStrings = (
+  prefijo: string,
+  cantidad: number,
+  options?: { part1Length?: number; part2Length?: number; existingCodes?: Set<string> }
+): string[] => {
+  const part1Length = options?.part1Length ?? 4;
+  const part2Length = options?.part2Length ?? 3;
+  const existingCodes = options?.existingCodes;
+  const seen = new Set<string>();
+  const codes: string[] = [];
+  while (codes.length < cantidad) {
+    const codeString = `${prefijo}-${randomFromAlphabet(part1Length)}-${randomFromAlphabet(part2Length)}`;
+    if (!seen.has(codeString) && !existingCodes?.has(codeString)) {
+      seen.add(codeString);
+      codes.push(codeString);
+    }
+  }
+  return codes;
+};
+
+export interface GenerateBatchResult {
+  success: boolean;
+  codigos: CodigoVoto[];
+  error?: string;
+}
+
 export const generateBatchCodesFirebase = async (params: {
   restauranteId: string;
   restauranteNombre: string;
   cantidad: number;
   prefijoLote?: string;
-}): Promise<CodigoVoto[]> => {
+  esEmergencia?: boolean;
+  motivoEmergencia?: string;
+  existingCodes?: Set<string>;
+}): Promise<GenerateBatchResult> => {
+  const cantidad = Math.floor(Number(params.cantidad));
+  if (!params.restauranteId || !Number.isFinite(cantidad) || cantidad <= 0) {
+    return { success: false, codigos: [], error: "Parámetros inválidos para generar códigos." };
+  }
+
   try {
     const nuevosCodigos: CodigoVoto[] = [];
-    const prefijo = params.prefijoLote || 'TOCUYO';
-    
-    // Chunk array into pieces of 400 to respect Firestore's 500 limit per batch
-    const CHUNK_SIZE = 400;
-    const totalBatches = Math.ceil(params.cantidad / CHUNK_SIZE);
-    
+    const prefijo = (params.prefijoLote || "TOCUYO").trim().toUpperCase() || "TOCUYO";
+    const esEmergencia = Boolean(params.esEmergencia);
+    const motivoEmergencia = params.motivoEmergencia?.trim() || undefined;
+    // Lotes de emergencia usan 4+4 caracteres (FOODFEST-XXXX-YYYY), estructuralmente distintos
+    // al lote inicial 4+3 (FOODFEST-XXXX-YYY) y compatibles con la validación de votación.
+    const uniqueCodes = generateUniqueCodeStrings(prefijo, cantidad, {
+      part1Length: 4,
+      part2Length: esEmergencia ? 4 : 3,
+      existingCodes: params.existingCodes
+    });
+    const createdAtIso = new Date().toISOString();
+
+    // Chunk en bloques de 450 para respetar el límite de 500 operaciones por writeBatch de Firestore
+    // (dejando margen para las 2 actualizaciones de estadísticas y restaurante en el último batch)
+    const CHUNK_SIZE = 450;
+    const totalBatches = Math.ceil(cantidad / CHUNK_SIZE);
+
     for (let b = 0; b < totalBatches; b++) {
       const batch = writeBatch(db);
-      const currentChunkSize = Math.min(CHUNK_SIZE, params.cantidad - (b * CHUNK_SIZE));
-      
-      for (let i = 0; i < currentChunkSize; i++) {
-        const randomPart1 = Math.random().toString(36).substring(2, 6).toUpperCase();
-        const randomPart2 = Math.random().toString(36).substring(2, 5).toUpperCase();
-        const codeString = `${prefijo}-${randomPart1}-${randomPart2}`;
-        
+      const start = b * CHUNK_SIZE;
+      const end = Math.min(start + CHUNK_SIZE, cantidad);
+
+      for (let idx = start; idx < end; idx++) {
+        const codeString = uniqueCodes[idx];
         const newCodeRef = doc(db, "codigos", codeString);
-        
+
         const nuevoCodigo: CodigoVoto = {
           id: codeString,
           codigo: codeString,
           restauranteId: params.restauranteId,
           restauranteNombre: params.restauranteNombre,
           usado: false,
-          creadoEn: new Date().toISOString()
+          creadoEn: createdAtIso,
+          ...(esEmergencia ? { esEmergencia: true } : {})
         };
-        
+
         batch.set(newCodeRef, nuevoCodigo);
         nuevosCodigos.push(nuevoCodigo);
       }
-      
-      // En el último batch actualizamos el contador de estadísticas
+
+      // En el último batch actualizamos estadísticas globales y contador propio del restaurante
       if (b === totalBatches - 1) {
         const statsRef = doc(db, "estadisticas", STATS_DOC_ID);
-        batch.set(statsRef, { totalCodigosGenerados: increment(params.cantidad) }, { merge: true });
+        batch.set(statsRef, { totalCodigosGenerados: increment(cantidad) }, { merge: true });
+
+        const restauranteRef = doc(db, "restaurantes", params.restauranteId);
+        batch.set(
+          restauranteRef,
+          {
+            codigosGeneradosCount: increment(cantidad),
+            ...(esEmergencia
+              ? {
+                  lotesEmergenciaCount: increment(1),
+                  ultimoLoteEmergenciaEn: createdAtIso,
+                  ...(motivoEmergencia ? { ultimoMotivoEmergencia: motivoEmergencia } : {})
+                }
+              : {})
+          },
+          { merge: true }
+        );
       }
-      
+
       await batch.commit();
+
+      // Pausa breve solo si hay múltiples batches para evitar picos de escritura en Firestore
+      if (totalBatches > 1 && b < totalBatches - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
     }
-    
-    return nuevosCodigos;
-  } catch (error) {
+
+    invalidatePublicCatalogCache("restaurantes");
+    return { success: true, codigos: nuevosCodigos };
+  } catch (error: any) {
     console.error("Error generando lote de códigos:", error);
-    return [];
+    return {
+      success: false,
+      codigos: [],
+      error: error?.message || "No se pudo guardar el lote de códigos en Firestore."
+    };
   }
 };
 
-export const getCodigosFirebase = async (): Promise<CodigoVoto[]> => {
+export const getCodigosCountsByRestauranteFirebase = async (
+  restaurantes: Restaurante[]
+): Promise<Record<string, number>> => {
+  const counts: Record<string, number> = {};
+  const pendingRestaurantes: Restaurante[] = [];
+
+  for (const r of restaurantes) {
+    if (typeof r.codigosGeneradosCount === "number") {
+      counts[r.id] = r.codigosGeneradosCount;
+    } else {
+      pendingRestaurantes.push(r);
+    }
+  }
+
+  if (pendingRestaurantes.length === 0) {
+    return counts;
+  }
+
+  await Promise.all(
+    pendingRestaurantes.map(async (r) => {
+      try {
+        const q = query(collection(db, "codigos"), where("restauranteId", "==", r.id));
+        const snapshot = await getCountFromServer(q);
+        counts[r.id] = snapshot.data().count;
+      } catch (e) {
+        console.error(`Error contando códigos para restaurante ${r.id}:`, e);
+        counts[r.id] = 0;
+      }
+    })
+  );
+
+  return counts;
+};
+
+export interface LiveRestaurantCodeCounts {
+  total: number;
+  usados: number;
+  disponibles: number;
+  lotesEmergenciaCount: number;
+}
+
+/**
+ * Obtiene el estado en vivo de códigos de un restaurante con el mínimo consumo de Firestore:
+ * 1 lectura al documento del restaurante (y como máximo 1 lectura de agregación getCountFromServer
+ * solo si es un restaurante legado sin codigosGeneradosCount).
+ */
+export const getRestaurantLiveCodeCountsFirebase = async (
+  restauranteId: string
+): Promise<LiveRestaurantCodeCounts | null> => {
+  if (!restauranteId) return null;
   try {
-    const q = query(collection(db, "codigos"), limit(500)); // Limitar a 500 para UI
+    const restSnap = await getDoc(doc(db, "restaurantes", restauranteId));
+    if (!restSnap.exists()) return null;
+    const data = restSnap.data() as Partial<Restaurante>;
+
+    let total: number;
+    if (typeof data.codigosGeneradosCount === "number") {
+      total = data.codigosGeneradosCount;
+    } else {
+      const countSnap = await getCountFromServer(
+        query(collection(db, "codigos"), where("restauranteId", "==", restauranteId))
+      );
+      total = countSnap.data().count;
+    }
+
+    const usados = Math.min(total, Number(data.votosCount || 0));
+    const disponibles = Math.max(0, total - usados);
+    return {
+      total,
+      usados,
+      disponibles,
+      lotesEmergenciaCount: Number(data.lotesEmergenciaCount || 0)
+    };
+  } catch (e) {
+    console.error(`Error verificando conteo en vivo de ${restauranteId}:`, e);
+    return null;
+  }
+};
+
+export const getCodigosByRestauranteFirebase = async (restauranteId: string): Promise<CodigoVoto[]> => {
+  if (!restauranteId) return [];
+  try {
+    const q = query(collection(db, "codigos"), where("restauranteId", "==", restauranteId));
     const snapshot = await getDocs(q);
     const codigos: CodigoVoto[] = [];
-    snapshot.forEach(doc => {
-      codigos.push({ id: doc.id, ...doc.data() } as CodigoVoto);
+    snapshot.forEach((docSnap) => {
+      codigos.push({ id: docSnap.id, ...docSnap.data() } as CodigoVoto);
     });
-    // Ordenar localmente por creadoEn descendente
-    return codigos.sort((a, b) => new Date(b.creadoEn).getTime() - new Date(a.creadoEn).getTime());
+    return codigos.sort((a, b) => a.codigo.localeCompare(b.codigo));
   } catch (e) {
-    console.error("Error obteniendo códigos:", e);
+    console.error(`Error obteniendo códigos del restaurante ${restauranteId}:`, e);
     return [];
   }
 };
