@@ -142,9 +142,9 @@ export const Hero3D: React.FC<Hero3DProps> = ({ onExploreBurgers }) => {
               transition={{ duration: 0.6, delay: 0.1 }}
               className="font-display text-[2.65rem] sm:text-6xl lg:text-[3.6rem] xl:text-7xl font-normal tracking-wide lg:tracking-normal text-[#FFF9ED] leading-[0.98] lg:leading-[1.04] lg:max-w-3xl [text-shadow:0_4px_30px_rgba(0,0,0,0.9)]"
             >
-              ¿Cuál es la Mejor Propuesta del <br className="lg:hidden" />
+             Descubre la mejor propuesta del <br className="lg:hidden" />
               <span className="text-[#F3D49A] [text-shadow:0_3px_20px_rgba(0,0,0,0.95)]">
-                Food Fest 2026?
+                Food Fest 2026
               </span>
             </motion.h1>
 

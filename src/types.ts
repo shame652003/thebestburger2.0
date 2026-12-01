@@ -106,4 +106,5 @@ export interface EstadisticasEvento {
   intentosFraudeBloqueados: number;
   resultadosRevelados?: boolean;
   fechaRevelacion?: string;
+  leaderboardOculto?: boolean;
 }

@@ -364,6 +364,7 @@ export default function App() {
           <LeaderboardAnonimo
             restaurantes={restaurantes}
             resultadosRevelados={Boolean(stats.resultadosRevelados)}
+            leaderboardOculto={Boolean(stats.leaderboardOculto)}
           />
 
           {/* 4. Official Sponsors */}

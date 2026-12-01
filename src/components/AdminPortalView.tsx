@@ -88,7 +88,8 @@ import {
   loginAdminFirebase,
   verifyAdminSessionFirebase,
   logoutAdminFirebase,
-  setResultadosReveladosFirebase
+  setResultadosReveladosFirebase,
+  setLeaderboardOcultoFirebase
 } from '../services/firebaseService';
 import logoBlanco from '../img/logo blanco.svg';
 import logoRed from '../img/logo.svg';
@@ -633,6 +634,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [codigos, setCodigos] = useState<CodigoVoto[]>([]);
   const [fraudLogs, setFraudLogs] = useState<FraudLogType[]>([]);
   const [isTogglingGala, setIsTogglingGala] = useState<boolean>(false);
+  const [isTogglingMystery, setIsTogglingMystery] = useState<boolean>(false);
   const [galaActiveTab, setGalaActiveTab] = useState<'ranking' | 'explicacion'>('ranking');
 
   // Main Dashboard (Metrics & Fraud) dynamic state
@@ -761,6 +763,52 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       });
     } finally {
       setIsTogglingGala(false);
+    }
+  };
+
+  const handleToggleLeaderboardOculto = async () => {
+    const nuevoEstado = !Boolean(stats.leaderboardOculto);
+    setIsTogglingMystery(true);
+    try {
+      const res = await setLeaderboardOcultoFirebase(nuevoEstado);
+      if (res.success) {
+        setStats(prev => ({ ...prev, leaderboardOculto: nuevoEstado }));
+        Swal.fire({
+          ...SWAL_THEME,
+          background: '#0F0F0F',
+          color: '#FFF9ED',
+          iconColor: nuevoEstado ? '#A40B03' : '#10B981',
+          title: nuevoEstado ? 'Modo Misterio Activado' : 'Ranking Público Visible',
+          text: nuevoEstado
+            ? 'El Leaderboard público ahora muestra un velo borroso de suspenso.'
+            : 'El velo borroso fue retirado; el ranking público vuelve a mostrarse normalmente.',
+          icon: 'success',
+          timer: 2600,
+          showConfirmButton: false
+        });
+      } else {
+        Swal.fire({
+          ...SWAL_THEME,
+          background: '#0F0F0F',
+          color: '#FFF9ED',
+          title: 'No se pudo actualizar',
+          text: res.error || 'Verifica tu conexión e intenta nuevamente.',
+          icon: 'error',
+          confirmButtonColor: '#A40B03'
+        });
+      }
+    } catch (e: any) {
+      Swal.fire({
+        ...SWAL_THEME,
+        background: '#0F0F0F',
+        color: '#FFF9ED',
+        title: 'Error',
+        text: e.message || 'Ocurrió un error inesperado.',
+        icon: 'error',
+        confirmButtonColor: '#A40B03'
+      });
+    } finally {
+      setIsTogglingMystery(false);
     }
   };
 
@@ -3871,6 +3919,12 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       <span className={`w-1.5 h-1.5 rounded-full ${stats.resultadosRevelados ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
                       {stats.resultadosRevelados ? 'Resultados Públicos Visibles' : 'Modo Público Anónimo'}
                     </span>
+                    {stats.leaderboardOculto && (
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-[#A40B03]/20 border-[#A40B03]/50 text-[#FFF9ED] flex items-center gap-1">
+                        <EyeOff className="w-3 h-3 text-[#A40B03]" />
+                        Velo Misterio Activo
+                      </span>
+                    )}
                   </div>
 
                   <h3 className="text-xl sm:text-2xl font-black text-[#FFF9ED] tracking-wide">
@@ -3883,6 +3937,34 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
                 {/* BOTÓN MAESTRO DE REVELACIÓN / OCULTAMIENTO */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleToggleLeaderboardOculto}
+                    disabled={isTogglingMystery}
+                    className={`px-4 py-3 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all shadow-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                      stats.leaderboardOculto
+                        ? 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-200 border border-amber-500/50'
+                        : 'bg-[#A40B03]/20 hover:bg-[#A40B03]/35 text-[#FFF9ED] border border-[#A40B03]/50'
+                    }`}
+                  >
+                    {isTogglingMystery ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>Actualizando...</span>
+                      </>
+                    ) : stats.leaderboardOculto ? (
+                      <>
+                        <Eye className="w-4 h-4 text-amber-300" />
+                        <span>Quitar Velo Misterio</span>
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="w-4 h-4 text-[#A40B03]" />
+                        <span>Ocultar Ranking (Misterio)</span>
+                      </>
+                    )}
+                  </button>
+
                   <button
                     type="button"
                     onClick={handleToggleResultadosPublicos}

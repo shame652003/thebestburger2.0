@@ -130,9 +130,9 @@ export const BurgersGallery: React.FC<BurgersGalleryProps> = ({
               </div>
 
               {/* Content Details */}
-              <div className="p-5 sm:p-7 flex-1 flex flex-col justify-between space-y-5">
-                <div>
-                  <h3 className="font-display text-3xl sm:text-4xl font-normal leading-[1.05] tracking-wide text-[#FFF9ED] group-hover:text-[#F0C778] transition-colors [text-shadow:0_3px_18px_rgba(0,0,0,0.8)]">
+              <div className="p-5 sm:p-7 min-w-0 flex-1 flex flex-col justify-between space-y-5">
+                <div className="min-w-0">
+                  <h3 className="font-display text-2xl sm:text-3xl font-normal leading-[1.05] tracking-wide break-words text-[#FFF9ED] group-hover:text-[#F0C778] transition-colors [text-shadow:0_3px_18px_rgba(0,0,0,0.8)]">
                     {rest.nombreHamburguesa}
                   </h3>
                   <p className="text-[#A40B03] text-xs font-bold mt-1 tracking-wide">

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldCheck, Heart, MapPin } from 'lucide-react';
+import { ShieldCheck, Heart, MapPin, Instagram } from 'lucide-react';
 import logoBlanco from '../img/logo blanco.svg';
 
 interface FooterProps {
@@ -46,10 +46,23 @@ export const Footer: React.FC<FooterProps> = () => {
             © {new Date().getFullYear()} Food Fest El Tocuyo 2026. Todos los derechos reservados. Ing. Samuel Pereira
           </div>
           
-          <div className="flex items-center gap-4">
+          <div className="flex flex-col sm:flex-row items-center gap-3 sm:gap-4">
             <div className="flex items-center gap-1 text-stone-400">
               <span>Hecho con orgullo y tradición tocuyana</span>
               <Heart className="w-3.5 h-3.5 text-[#A40B03] fill-[#A40B03]" />
+            </div>
+            <span className="hidden sm:inline text-stone-700">•</span>
+            <div className="text-stone-400">
+              Página web hecha por nuestros amigos de{' '}
+              <a
+                href="https://www.instagram.com/fetchscode?lqvp=MWJqM3c2Zjl3NWI5YQ=="
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-bold text-[#FFF9ED] hover:text-[#A40B03] transition-colors underline decoration-[#A40B03]/60 underline-offset-4"
+              >
+                <Instagram className="w-3.5 h-3.5 text-[#A40B03]" />
+                <span>Fetchs Code</span>
+              </a>
             </div>
           </div>
         </div>

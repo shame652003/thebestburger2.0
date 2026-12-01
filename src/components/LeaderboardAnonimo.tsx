@@ -3,18 +3,20 @@ import { motion } from 'motion/react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { Restaurante } from '../types';
-import { Trophy, Flame, ShieldCheck, Lock, Star, Sparkles, Award, Crown, ShieldX, ShieldAlert, Eye, PartyPopper } from 'lucide-react';
+import { Trophy, Flame, ShieldCheck, Lock, Star, Sparkles, Award, Crown, ShieldX, ShieldAlert, Eye, EyeOff, PartyPopper } from 'lucide-react';
 
 gsap.registerPlugin(ScrollTrigger);
 
 interface LeaderboardAnonimoProps {
   restaurantes: Restaurante[];
   resultadosRevelados?: boolean;
+  leaderboardOculto?: boolean;
 }
 
 export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
   restaurantes,
   resultadosRevelados = false,
+  leaderboardOculto = false,
 }) => {
   const sectionRef = useRef<HTMLElement>(null);
 
@@ -111,6 +113,16 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
           </div>
         </div>
 
+        {/* PODIUM & CLASSIFICATION WRAPPER (supports Mystery Blur Overlay) */}
+        <div className="relative">
+          <div
+            aria-hidden={leaderboardOculto}
+            className={`transition-all duration-500 ${
+              leaderboardOculto
+                ? 'blur-md opacity-30 select-none pointer-events-none scale-[0.99]'
+                : ''
+            }`}
+          >
         {/* PODIUM DE HONOR (TOP 3) */}
         {sorted.length >= 2 && (
           <div className="mb-14">
@@ -309,6 +321,37 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
             </div>
           );
         })()}
+          </div>
+
+          {leaderboardOculto && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center p-4 sm:p-8">
+              <div className="w-full max-w-lg p-6 sm:p-8 rounded-3xl bg-black/65 backdrop-blur-xl border border-[#A40B03]/45 shadow-[0_24px_70px_rgba(0,0,0,0.85)] text-center space-y-4 relative overflow-hidden">
+                <div className="absolute -top-16 left-1/2 -translate-x-1/2 w-56 h-32 bg-[#A40B03]/25 rounded-full blur-3xl pointer-events-none" />
+                <div className="relative w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-[#A40B03]/30 to-black border border-[#A40B03]/50 flex items-center justify-center shadow-lg">
+                  <EyeOff className="w-7 h-7 text-[#FFF9ED]" />
+                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#A40B03] animate-ping" />
+                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#A40B03]" />
+                </div>
+                <div className="space-y-2 relative">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#A40B03]/20 border border-[#A40B03]/40 text-[11px] font-black uppercase tracking-widest text-[#FFF9ED]">
+                    <Lock className="w-3 h-3 text-[#A40B03]" />
+                    <span>Modo Misterio Activo</span>
+                  </div>
+                  <h3 className="font-display text-2xl sm:text-3xl font-normal tracking-wide text-[#FFF9ED]">
+                    Ranking Protegido por Suspenso
+                  </h3>
+                  <p className="text-xs sm:text-sm text-stone-300 leading-relaxed">
+                    El Comité Organizador ha ocultado temporalmente las posiciones y puntuaciones en vivo para mantener la expectativa hasta la Gran Gala Final.
+                  </p>
+                </div>
+                <div className="pt-1 flex items-center justify-center gap-2 text-[11px] font-mono text-stone-400">
+                  <Sparkles className="w-3.5 h-3.5 text-[#A40B03]" />
+                  <span>Votación y auditoría continuando en segundo plano</span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Security & Audit badge */}
         <div className="mt-10 p-5 rounded-2xl bg-black border border-stone-800/90 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-stone-400 shadow-md">

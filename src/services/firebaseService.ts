@@ -1031,6 +1031,9 @@ export const getStatsFirebase = async (): Promise<EstadisticasEvento> => {
       if (typeof localStorage !== 'undefined' && data.resultadosRevelados !== undefined) {
         localStorage.setItem('foodfest_resultados_revelados', JSON.stringify(data.resultadosRevelados));
       }
+      if (typeof localStorage !== 'undefined' && data.leaderboardOculto !== undefined) {
+        localStorage.setItem('foodfest_leaderboard_oculto', JSON.stringify(data.leaderboardOculto));
+      }
       return data;
     } else {
       // Valor por defecto si no existe
@@ -1040,7 +1043,8 @@ export const getStatsFirebase = async (): Promise<EstadisticasEvento> => {
         totalCodigosUsados: 0,
         promedioGlobal: 0,
         intentosFraudeBloqueados: 0,
-        resultadosRevelados: false
+        resultadosRevelados: false,
+        leaderboardOculto: false
       };
       await setDoc(statsRef, defaultStats);
       return defaultStats;
@@ -1050,13 +1054,17 @@ export const getStatsFirebase = async (): Promise<EstadisticasEvento> => {
     const cached = typeof localStorage !== 'undefined' 
       ? localStorage.getItem('foodfest_resultados_revelados') === 'true'
       : false;
+    const cachedOculto = typeof localStorage !== 'undefined'
+      ? localStorage.getItem('foodfest_leaderboard_oculto') === 'true'
+      : false;
     return { 
       totalVotos: 0, 
       totalCodigosGenerados: 0, 
       totalCodigosUsados: 0, 
       promedioGlobal: 0, 
       intentosFraudeBloqueados: 0,
-      resultadosRevelados: cached
+      resultadosRevelados: cached,
+      leaderboardOculto: cachedOculto
     };
   }
 };
@@ -1074,6 +1082,9 @@ export const subscribeStatsFirebase = (callback: (stats: EstadisticasEvento) => 
         const data = docSnap.data() as EstadisticasEvento;
         if (typeof localStorage !== 'undefined' && data.resultadosRevelados !== undefined) {
           localStorage.setItem('foodfest_resultados_revelados', JSON.stringify(data.resultadosRevelados));
+        }
+        if (typeof localStorage !== 'undefined' && data.leaderboardOculto !== undefined) {
+          localStorage.setItem('foodfest_leaderboard_oculto', JSON.stringify(data.leaderboardOculto));
         }
         callback(data);
       }
@@ -1106,6 +1117,30 @@ export const setResultadosReveladosFirebase = async (revelado: boolean): Promise
     // Aseguramos persistencia local de respaldo
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem('foodfest_resultados_revelados', JSON.stringify(revelado));
+    }
+    return { success: false, error: e.message || 'Error al persistir en Firestore' };
+  }
+};
+
+/**
+ * Control del Comité Organizador para ocultar/mostrar el Leaderboard con efecto misterio (borroso).
+ * Reutiliza el documento único estadisticas/{STATS_DOC_ID} para no generar lecturas adicionales.
+ */
+export const setLeaderboardOcultoFirebase = async (oculto: boolean): Promise<{ success: boolean; error?: string }> => {
+  try {
+    const statsRef = doc(db, "estadisticas", STATS_DOC_ID);
+    await setDoc(statsRef, {
+      leaderboardOculto: oculto,
+    }, { merge: true });
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('foodfest_leaderboard_oculto', JSON.stringify(oculto));
+    }
+    return { success: true };
+  } catch (e: any) {
+    console.error("Error actualizando modo misterio en Firestore:", e);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('foodfest_leaderboard_oculto', JSON.stringify(oculto));
     }
     return { success: false, error: e.message || 'Error al persistir en Firestore' };
   }

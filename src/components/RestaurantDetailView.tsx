@@ -741,7 +741,7 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
             </div>
 
             {/* Dish Information & Story */}
-            <div className="lg:col-span-6 p-6 sm:p-8 lg:p-10 flex flex-col justify-between space-y-6">
+            <div className="lg:col-span-6 min-w-0 p-6 sm:p-8 lg:p-10 flex flex-col justify-between space-y-6">
               
               <div className="space-y-4">
                 {/* Restaurant Signature */}
@@ -770,8 +770,15 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
                 </div>
 
                 {/* Dish Title & Slogan */}
-                <div data-detail-hero-item>
-                  <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-normal text-[#FFF9ED] tracking-wide leading-[1.02] [text-shadow:0_4px_24px_rgba(0,0,0,0.85)]">
+                <div data-detail-hero-item className="min-w-0">
+                  <h1
+                    className={`font-display font-normal text-[#FFF9ED] tracking-wide leading-[1.04] break-words [text-shadow:0_4px_24px_rgba(0,0,0,0.85)] ${
+                      restaurante.nombreHamburguesa.length > 22 ||
+                      restaurante.nombreHamburguesa.split(/\s+/).some((w) => w.length > 10)
+                        ? 'text-2xl sm:text-3xl lg:text-[2.25rem] xl:text-[2.75rem]'
+                        : 'text-3xl sm:text-4xl lg:text-[2.75rem] xl:text-5xl'
+                    }`}
+                  >
                     {restaurante.nombreHamburguesa}
                   </h1>
                   <div className="mt-2.5 p-3 rounded-2xl bg-black/50 border border-stone-800/90 flex items-start gap-2.5">
@@ -788,7 +795,7 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
                 </p>
 
                 {/* Ingredients Pills - Dynamic Chips */}
-                <div data-detail-hero-item>
+                <div data-detail-hero-item className="min-w-0">
                   <div className="text-xs font-bold text-stone-400 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
                     <UtensilsCrossed className="w-3.5 h-3.5 text-[#A40B03]" />
                     <span>Ingredientes & Toppings de Autor:</span>
