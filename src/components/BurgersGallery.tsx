@@ -11,14 +11,15 @@ interface BurgersGalleryProps {
   onSelectRestaurant: (restauranteId: string) => void;
 }
 
-export const BurgersGallery: React.FC<BurgersGalleryProps> = ({
+export const BurgersGallery: React.FC<BurgersGalleryProps> = React.memo(({
   restaurantes,
   onSelectRestaurant,
 }) => {
   const sectionRef = useRef<HTMLElement>(null);
+  const restaurantesIdsKey = restaurantes.map((r) => r.id).join('|');
 
   useLayoutEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!restaurantesIdsKey || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const context = gsap.context(() => {
       gsap.utils.toArray<HTMLElement>('[data-burger-card]').forEach((card, index) => {
         gsap.from(card, {
@@ -33,7 +34,7 @@ export const BurgersGallery: React.FC<BurgersGalleryProps> = ({
       });
     }, sectionRef);
     return () => context.revert();
-  }, [restaurantes]);
+  }, [restaurantesIdsKey]);
 
   return (
     <section ref={sectionRef} id="hamburguesas" className="relative py-12 sm:py-16 bg-black/60 backdrop-blur-[2px] border-t border-stone-900/80 scroll-mt-20 overflow-hidden">
@@ -105,6 +106,8 @@ export const BurgersGallery: React.FC<BurgersGalleryProps> = ({
                     <img
                       src={rest.logoUrl}
                       alt={rest.nombre}
+                      loading="lazy"
+                      decoding="async"
                       className="w-5 h-5 rounded-full object-cover border border-[#A40B03]/60"
                       referrerPolicy="no-referrer"
                     />
@@ -197,4 +200,4 @@ export const BurgersGallery: React.FC<BurgersGalleryProps> = ({
       </div>
     </section>
   );
-};
+});

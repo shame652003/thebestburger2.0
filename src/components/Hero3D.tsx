@@ -8,20 +8,49 @@ interface Hero3DProps {
   onExploreBurgers: () => void;
 }
 
-export const Hero3D: React.FC<Hero3DProps> = ({ onExploreBurgers }) => {
+export const Hero3D: React.FC<Hero3DProps> = React.memo(({ onExploreBurgers }) => {
+  const sectionRef = useRef<HTMLElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const orientationBaseRef = useRef<{ alpha: number | null; beta: number; gamma: number } | null>(null);
+  const isVisibleRef = useRef(true);
+  const reducedMotionRef = useRef(false);
+  const quickRotXRef = useRef<((value: number) => void) | null>(null);
+  const quickRotYRef = useRef<((value: number) => void) | null>(null);
 
   useLayoutEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    reducedMotionRef.current = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotionRef.current || !cardRef.current) return;
+
+    gsap.set(cardRef.current, { transformPerspective: 1000 });
+    quickRotXRef.current = gsap.quickTo(cardRef.current, 'rotateX', { duration: 0.45, ease: 'power2.out' });
+    quickRotYRef.current = gsap.quickTo(cardRef.current, 'rotateY', { duration: 0.45, ease: 'power2.out' });
+
     const tween = gsap.fromTo(cardRef.current,
       { opacity: 0, y: 28 },
       { opacity: 1, y: 0, duration: 1, ease: 'power3.out', delay: 0.2 },
     );
-    return () => { tween.kill(); };
+    return () => {
+      tween.kill();
+      quickRotXRef.current = null;
+      quickRotYRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        isVisibleRef.current = entry.isIntersecting;
+      },
+      { threshold: 0.05 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
   }, []);
 
   const handleDeviceOrientation = useCallback((event: DeviceOrientationEvent) => {
+    if (document.hidden || !isVisibleRef.current || reducedMotionRef.current) return;
     if (event.beta === null || event.gamma === null || !cardRef.current) return;
     if (!orientationBaseRef.current) {
       orientationBaseRef.current = { alpha: event.alpha, beta: event.beta, gamma: event.gamma };
@@ -35,14 +64,8 @@ export const Hero3D: React.FC<Hero3DProps> = ({ onExploreBurgers }) => {
     const rotateX = clamp(-(event.beta - base.beta) / 1.5);
     const rotateY = clamp(((event.gamma - base.gamma) + alphaDelta * 0.35) / 1.5);
 
-    gsap.to(cardRef.current, {
-      rotateX,
-      rotateY,
-      transformPerspective: 1000,
-      duration: 0.4,
-      ease: 'power2.out',
-      overwrite: 'auto',
-    });
+    quickRotXRef.current?.(rotateX);
+    quickRotYRef.current?.(rotateY);
   }, []);
 
   const startOrientationListening = useCallback(() => {
@@ -86,6 +109,7 @@ export const Hero3D: React.FC<Hero3DProps> = ({ onExploreBurgers }) => {
   }, [handleDeviceOrientation, startOrientationListening]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (reducedMotionRef.current) return;
     const card = e.currentTarget;
     const rect = card.getBoundingClientRect();
     const x = e.clientX - rect.left;
@@ -96,23 +120,18 @@ export const Hero3D: React.FC<Hero3DProps> = ({ onExploreBurgers }) => {
     const rotX = ((y - centerY) / centerY) * -12;
     const rotY = ((x - centerX) / centerX) * 12;
 
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    gsap.to(cardRef.current, {
-      rotateX: rotX,
-      rotateY: rotY,
-      transformPerspective: 1000,
-      duration: 0.65,
-      ease: 'power3.out',
-      overwrite: 'auto',
-    });
+    quickRotXRef.current?.(rotX);
+    quickRotYRef.current?.(rotY);
   };
 
   const handleMouseLeave = () => {
-    gsap.to(cardRef.current, { rotateX: 0, rotateY: 0, duration: 0.7, ease: 'power3.out', overwrite: 'auto' });
+    if (reducedMotionRef.current) return;
+    quickRotXRef.current?.(0);
+    quickRotYRef.current?.(0);
   };
 
   return (
-    <section className="relative overflow-hidden pt-5 pb-12 sm:pt-8 sm:pb-16 lg:pt-14 lg:pb-24">
+    <section ref={sectionRef} className="relative overflow-hidden pt-5 pb-12 sm:pt-8 sm:pb-16 lg:pt-14 lg:pb-24">
       {/* Ambient background glow & radial grid */}
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[650px] h-[650px] bg-gradient-to-tr from-[#A40B03]/20 via-[#A40B03]/10 to-transparent rounded-full blur-3xl pointer-events-none" />
       <div className="absolute top-10 right-10 w-80 h-80 bg-[#A40B03]/10 rounded-full blur-3xl pointer-events-none" />
@@ -349,4 +368,4 @@ export const Hero3D: React.FC<Hero3DProps> = ({ onExploreBurgers }) => {
       </div>
     </section>
   );
-};
+});

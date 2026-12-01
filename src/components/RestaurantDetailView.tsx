@@ -61,13 +61,13 @@ interface RestaurantDetailViewProps {
   restaurante: Restaurante;
   onBack: () => void;
   onGoHome?: () => void;
-  onVoteCompleted: () => void;
+  onVoteCompleted: (restauranteId?: string, nuevoVotosCount?: number, nuevoPromedio?: number) => void;
   currentUser?: UsuarioAuth | null;
   onLogin?: () => Promise<any>;
   onLogout?: () => Promise<void>;
 }
 
-export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
+export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = React.memo(({
   restaurante,
   onBack,
   onGoHome,
@@ -252,7 +252,15 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
         });
       }
     }
-  }, [rawVideoUrl, isMuted, isDirectVideo]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawVideoUrl, isDirectVideo]);
+
+  // Sincronizar silencio sin recargar ni reiniciar el video
+  useEffect(() => {
+    if (isDirectVideo && videoRef.current) {
+      videoRef.current.muted = isMuted;
+    }
+  }, [isMuted, isDirectVideo]);
 
   // Check if current user already voted for this restaurant
   useEffect(() => {
@@ -638,7 +646,7 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
         setVotoExitoso(true);
         setYaVotoEnEsteRestaurante(true);
         setVotoReciboId('VOTO-' + Math.floor(Math.random() * 90000 + 10000));
-        onVoteCompleted();
+        onVoteCompleted(restaurante.id, res.nuevoVotosCount, res.nuevoPromedio);
         fireConfetti();
         await Swal.fire({
           title: '¡Voto Registrado! 🍔',
@@ -750,6 +758,8 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
                     <img
                       src={restaurante.logoUrl}
                       alt={restaurante.nombre}
+                      loading="lazy"
+                      decoding="async"
                       className="w-13 h-13 rounded-2xl object-cover border-2 border-[#A40B03] shadow-lg"
                       referrerPolicy="no-referrer"
                     />
@@ -872,6 +882,8 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
                   <img
                     src={restaurante.fotoUrl}
                     alt={restaurante.nombreHamburguesa}
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-full object-cover"
                     referrerPolicy="no-referrer"
                   />
@@ -1733,6 +1745,8 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
                         <img
                           src={restaurante.logoUrl}
                           alt=""
+                          loading="lazy"
+                          decoding="async"
                           className="h-8 w-8 rounded-full border-2 border-black object-cover"
                           referrerPolicy="no-referrer"
                         />
@@ -1807,7 +1821,7 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
                         muted={isMuted}
                         loop
                         playsInline
-                        preload="auto"
+                        preload="metadata"
                         poster={restaurante.fotoUrl}
                         className="w-full h-full object-cover"
                       >
@@ -1910,6 +1924,8 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
                         <img
                           src={restaurante.fotoUrl}
                           alt={restaurante.nombreHamburguesa}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700 opacity-65"
                           referrerPolicy="no-referrer"
                         />
@@ -1986,4 +2002,4 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1,6 +1,12 @@
 import { initializeApp } from "firebase/app";
 import { getAnalytics } from "firebase/analytics";
-import { getFirestore } from "firebase/firestore";
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from "firebase/firestore";
 import { getStorage } from "firebase/storage";
 import { getAuth, GoogleAuthProvider, setPersistence, browserLocalPersistence } from "firebase/auth";
 
@@ -20,8 +26,18 @@ const app = initializeApp(firebaseConfig);
 // Configurar Analytics asegurando que corra solo en cliente
 const analytics = typeof window !== "undefined" ? getAnalytics(app) : null;
 
-// Inicializar Firestore (Base de datos)
-const db = getFirestore(app);
+// Inicializar Firestore con caché persistente en IndexedDB (reduce drásticamente lecturas repetidas y tráfico Base64)
+let db: Firestore;
+try {
+  db = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  });
+} catch {
+  // Fallback seguro para navegadores privados/ITP o HMR donde ya exista instancia
+  db = getFirestore(app);
+}
 
 // Inicializar Storage (Imágenes)
 const storage = getStorage(app);

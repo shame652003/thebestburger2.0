@@ -4,6 +4,7 @@ import {
   serverTimestamp, 
   collection, 
   getDocs, 
+  getDocsFromCache,
   addDoc, 
   getDoc,
   setDoc,
@@ -98,6 +99,63 @@ export interface FraudLogType {
 }
 
 const STATS_DOC_ID = "global_stats";
+const PUBLIC_STATE_DOC_ID = "estado_publico";
+
+export interface PublicEventState {
+  resultadosRevelados: boolean;
+  leaderboardOculto: boolean;
+  catalogoVersion: number;
+  patrocinadoresVersion: number;
+}
+
+const RESTAURANTES_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutos
+const PATROCINADORES_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutos
+const CATALOG_CACHE_META_PREFIX = "foodfest_catalog_meta_v1_";
+const NEGATIVE_VOTE_CACHE_TTL_MS = 60 * 1000; // 60 segundos en memoria
+const VOTED_LOCAL_PREFIX = "foodfest_voted_v1_";
+
+interface CatalogCacheMeta {
+  fetchedAt: number;
+  count: number;
+}
+
+const readCatalogCacheMeta = (key: "restaurantes" | "patrocinadores"): CatalogCacheMeta | null => {
+  try {
+    if (typeof sessionStorage === "undefined") return null;
+    const raw = sessionStorage.getItem(`${CATALOG_CACHE_META_PREFIX}${key}`);
+    return raw ? (JSON.parse(raw) as CatalogCacheMeta) : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeCatalogCacheMeta = (key: "restaurantes" | "patrocinadores", count: number) => {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    const meta: CatalogCacheMeta = { fetchedAt: Date.now(), count };
+    sessionStorage.setItem(`${CATALOG_CACHE_META_PREFIX}${key}`, JSON.stringify(meta));
+  } catch {}
+};
+
+export const invalidatePublicCatalogCache = (target: "restaurantes" | "patrocinadores" | "all" = "all"): void => {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    if (target === "restaurantes" || target === "all") {
+      sessionStorage.removeItem(`${CATALOG_CACHE_META_PREFIX}restaurantes`);
+    }
+    if (target === "patrocinadores" || target === "all") {
+      sessionStorage.removeItem(`${CATALOG_CACHE_META_PREFIX}patrocinadores`);
+    }
+  } catch {}
+};
+
+const bumpPublicStateFields = async (fields: Record<string, any>): Promise<void> => {
+  try {
+    await setDoc(doc(db, "estadisticas", PUBLIC_STATE_DOC_ID), fields, { merge: true });
+  } catch {
+    // No bloquear operaciones si no hay permisos en contexto público
+  }
+};
 
 // ==========================================
 // 0. AUTENTICACIÓN GOOGLE (GMAIL) MULTIDISPOSITIVO
@@ -175,21 +233,44 @@ export const setStoredComensalUser = (user: UsuarioAuth | null): void => {
   } catch {}
 };
 
+const adminUidCache = new Map<string, boolean>();
+const adminUidInFlight = new Map<string, Promise<boolean>>();
+
 // Verifica si un uid pertenece a la lista blanca protegida del comité (admins/{uid})
 export const isAdminUidFirebase = async (uid: string): Promise<boolean> => {
-  try {
-    const adminSnap = await getDoc(doc(db, "admins", uid));
-    return adminSnap.exists() && adminSnap.data()?.activo !== false;
-  } catch {
+  if (!uid) return false;
+  if (adminUidCache.has(uid)) {
+    return adminUidCache.get(uid)!;
+  }
+  // Las reglas solo permiten leer admins/{uid} si request.auth.uid == uid
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
     return false;
   }
+  const existing = adminUidInFlight.get(uid);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    try {
+      const adminSnap = await getDoc(doc(db, "admins", uid));
+      const esAdmin = adminSnap.exists() && adminSnap.data()?.activo !== false;
+      adminUidCache.set(uid, esAdmin);
+      return esAdmin;
+    } catch {
+      return false;
+    } finally {
+      adminUidInFlight.delete(uid);
+    }
+  })();
+
+  adminUidInFlight.set(uid, promise);
+  return promise;
 };
 
 // Limpia residuos históricos: si hay un comensal guardado cuyo uid es del comité,
 // se purga de localStorage (la sesión de Auth del portal no se toca).
 export const purgeAdminLeftoverComensal = async (): Promise<void> => {
   const stored = getRawStoredUser();
-  if (!stored?.uid) return;
+  if (!stored?.uid || auth.currentUser?.uid !== stored.uid) return;
   const esAdmin = await isAdminUidFirebase(stored.uid);
   if (esAdmin) {
     setStoredComensalUser(null);
@@ -571,6 +652,7 @@ export const verifyAdminSessionFirebase = async (expectedUid: string): Promise<b
 
 export const logoutAdminFirebase = async (): Promise<void> => {
   try {
+    adminUidCache.clear();
     setAdminModeActive(false);
     setStoredComensalUser(null);
     await signOut(auth);
@@ -609,6 +691,8 @@ export const resetPasswordFirebase = async (
 
 export const logoutFirebase = async (): Promise<void> => {
   try {
+    adminUidCache.clear();
+    recentNotVotedCache.clear();
     setStoredComensalUser(null);
     notifyAuthSubscribers(null);
     await signOut(auth);
@@ -622,19 +706,12 @@ export const onAuthChange = (callback: (user: UsuarioAuth | null) => void) => {
 
   // 1. Notificar inmediatamente si ya hay un usuario guardado localmente
   //    (mientras el comité tenga sesión, el público se reporta como cerrado)
+  //    La verificación definitiva de admins/{uid} se hace en onAuthStateChanged
+  //    una vez que Firebase Auth tiene el token listo (evita lecturas duplicadas o rechazadas).
   if (!isAdminActive) {
     const stored = getStoredComensalUser();
     if (stored) {
-      // Gate anti-residuo: si el guardado es en realidad una cuenta del comité
-      // (estado heredado de versiones previas), se purga y se notifica cierre.
-      isAdminUidFirebase(stored.uid).then((esAdmin) => {
-        if (esAdmin) {
-          setStoredComensalUser(null);
-          notifyAuthSubscribers(null);
-          return;
-        }
-        callback(stored);
-      }).catch(() => callback(stored));
+      callback(stored);
     }
   }
 
@@ -728,28 +805,70 @@ export const onAuthChange = (callback: (user: UsuarioAuth | null) => void) => {
   };
 };
 
+const recentNotVotedCache = new Map<string, number>();
+
+const normalizeEmailKey = (email?: string | null): string =>
+  (email || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "_");
+
+const hasLocalVotedFlag = (uid: string, restauranteId: string, cleanEmail: string): boolean => {
+  try {
+    if (typeof localStorage === "undefined") return false;
+    if (localStorage.getItem(`${VOTED_LOCAL_PREFIX}uid_${uid}_${restauranteId}`) === "1") return true;
+    if (cleanEmail && localStorage.getItem(`${VOTED_LOCAL_PREFIX}email_${cleanEmail}_${restauranteId}`) === "1") return true;
+  } catch {}
+  return false;
+};
+
+const markLocalVotedFlag = (uid: string, restauranteId: string, cleanEmail: string): void => {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(`${VOTED_LOCAL_PREFIX}uid_${uid}_${restauranteId}`, "1");
+    if (cleanEmail) {
+      localStorage.setItem(`${VOTED_LOCAL_PREFIX}email_${cleanEmail}_${restauranteId}`, "1");
+    }
+  } catch {}
+};
+
 export const hasUserVotedForRestaurant = async (
   userId: string, 
   restauranteId: string, 
   userEmail?: string | null
 ): Promise<boolean> => {
   if (!userId || !restauranteId) return false;
+  const cleanEmail = normalizeEmailKey(userEmail);
+
+  // 0. Fast-path local: voto ya confirmado es inmutable (0 lecturas a Firestore)
+  if (hasLocalVotedFlag(userId, restauranteId, cleanEmail)) {
+    return true;
+  }
+
+  // 0b. Caché corta en memoria para respuestas negativas dentro de la misma sesión
+  const negativeKey = `${userId}_${cleanEmail}_${restauranteId}`;
+  const cachedNegAt = recentNotVotedCache.get(negativeKey);
+  if (cachedNegAt && Date.now() - cachedNegAt < NEGATIVE_VOTE_CACHE_TTL_MS) {
+    return false;
+  }
+
   try {
     // 1. Verificar por UID de Firebase
     const docUidRef = doc(db, "votos_usuarios", `${userId}_${restauranteId}`);
     const snapUid = await getDoc(docUidRef);
-    if (snapUid.exists()) return true;
+    if (snapUid.exists()) {
+      markLocalVotedFlag(userId, restauranteId, cleanEmail);
+      return true;
+    }
 
     // 2. Verificar por Correo Normalizado (evita duplicidad entre Google y Correo/Clave)
-    if (userEmail) {
-      const cleanEmail = userEmail.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
-      if (cleanEmail) {
-        const docEmailRef = doc(db, "votos_usuarios", `email_${cleanEmail}_${restauranteId}`);
-        const snapEmail = await getDoc(docEmailRef);
-        if (snapEmail.exists()) return true;
+    if (cleanEmail) {
+      const docEmailRef = doc(db, "votos_usuarios", `email_${cleanEmail}_${restauranteId}`);
+      const snapEmail = await getDoc(docEmailRef);
+      if (snapEmail.exists()) {
+        markLocalVotedFlag(userId, restauranteId, cleanEmail);
+        return true;
       }
     }
 
+    recentNotVotedCache.set(negativeKey, Date.now());
     return false;
   } catch (error) {
     console.error("Error verificando voto previo del usuario:", error);
@@ -761,6 +880,14 @@ export const hasUserVotedForRestaurant = async (
 // 1. VOTACIÓN Y TRANSACCIONES ANTIFRAUDE
 // ==========================================
 
+class VoteValidationError extends Error {
+  fraudMotivo?: string;
+  constructor(message: string, fraudMotivo?: string) {
+    super(message);
+    this.fraudMotivo = fraudMotivo;
+  }
+}
+
 export const emitirVotoConTransaccion = async (
   codigoIngresado: string,
   restauranteId: string,
@@ -768,12 +895,12 @@ export const emitirVotoConTransaccion = async (
   criterios: CriteriosVoto,
   comentario: string = "",
   user: UsuarioAuth
-): Promise<{ success: boolean; message: string }> => {
+): Promise<{ success: boolean; message: string; nuevoVotosCount?: number; nuevoPromedio?: number }> => {
   if (!user || !user.uid) {
     return { success: false, message: "Debes identificarte con tu cuenta antes de emitir tu voto." };
   }
 
-  const normalizedEmail = (user.email || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+  const normalizedEmail = normalizeEmailKey(user.email);
   const codigoTrimmed = codigoIngresado.trim().toUpperCase();
   const codigoRef = doc(db, "codigos", codigoTrimmed);
   const restauranteRef = doc(db, "restaurantes", restauranteId);
@@ -783,70 +910,65 @@ export const emitirVotoConTransaccion = async (
   const votoEmailRef = normalizedEmail ? doc(db, "votos_usuarios", `email_${normalizedEmail}_${restauranteId}`) : null;
 
   try {
-    await runTransaction(db, async (transaction) => {
+    const result = await runTransaction(db, async (transaction) => {
+      // Ejecutar todas las lecturas necesarias en paralelo dentro de la transacción (reduce contención y latencia)
+      const [votoUsuarioDoc, votoEmailDoc, codigoDoc, restauranteDoc] = await Promise.all([
+        transaction.get(votoUsuarioRef),
+        votoEmailRef ? transaction.get(votoEmailRef) : Promise.resolve(null),
+        transaction.get(codigoRef),
+        transaction.get(restauranteRef),
+      ]);
+
       // 0. Validación de Unicidad: 1 voto por cuenta / correo por restaurante
-      const votoUsuarioDoc = await transaction.get(votoUsuarioRef);
       if (votoUsuarioDoc.exists()) {
-        await logFraudAttempt("VOTO_DUPLICADO_USUARIO", codigoTrimmed, restauranteId);
-        throw new Error("Ya has emitido tu voto para este restaurante con tu cuenta. Cada comensal puede votar una sola vez en cada restaurante.");
+        throw new VoteValidationError(
+          "Ya has emitido tu voto para este restaurante con tu cuenta. Cada comensal puede votar una sola vez en cada restaurante.",
+          "VOTO_DUPLICADO_USUARIO"
+        );
       }
 
-      if (votoEmailRef) {
-        const votoEmailDoc = await transaction.get(votoEmailRef);
-        if (votoEmailDoc.exists()) {
-          await logFraudAttempt("VOTO_DUPLICADO_EMAIL", codigoTrimmed, restauranteId);
-          throw new Error(`Ya se registró un voto para este restaurante con el correo (${user.email}). Cada persona puede votar una sola vez en cada restaurante.`);
-        }
+      if (votoEmailDoc && votoEmailDoc.exists()) {
+        throw new VoteValidationError(
+          `Ya se registró un voto para este restaurante con el correo (${user.email}). Cada persona puede votar una sola vez en cada restaurante.`,
+          "VOTO_DUPLICADO_EMAIL"
+        );
       }
 
       // 1. Validar Código
-      const codigoDoc = await transaction.get(codigoRef);
       if (!codigoDoc.exists()) {
-        await logFraudAttempt("CÓDIGO_INEXISTENTE", codigoTrimmed, restauranteId);
-        throw new Error("El código ingresado no existe o no es válido.");
+        throw new VoteValidationError("El código ingresado no existe o no es válido.", "CÓDIGO_INEXISTENTE");
       }
 
       const codigoData = codigoDoc.data() as CodigoVoto;
 
       if (codigoData.usado) {
-        await logFraudAttempt("CÓDIGO_YA_USADO", codigoTrimmed, restauranteId);
-        throw new Error("Este código ya ha sido utilizado para votar.");
+        throw new VoteValidationError("Este código ya ha sido utilizado para votar.", "CÓDIGO_YA_USADO");
       }
 
       if (codigoData.restauranteId && codigoData.restauranteId !== restauranteId) {
-        await logFraudAttempt("MISMATCH_RESTAURANTE", codigoTrimmed, restauranteId);
-        throw new Error("Este código no pertenece a este restaurante.");
+        throw new VoteValidationError("Este código no pertenece a este restaurante.", "MISMATCH_RESTAURANTE");
       }
 
-      // 2. Leer Restaurante
-      const restauranteDoc = await transaction.get(restauranteRef);
+      // 2. Validar Restaurante
       if (!restauranteDoc.exists()) {
-        throw new Error("El restaurante especificado no existe.");
+        throw new VoteValidationError("El restaurante especificado no existe.");
       }
 
       const restauranteData = restauranteDoc.data() as Restaurante;
       if (restauranteData.descalificado) {
-        await logFraudAttempt("VOTO_RESTAURANTE_DESCALIFICADO", codigoTrimmed, restauranteId);
-        throw new Error("Este restaurante ha sido descalificado de la competición. No se permiten votos.");
+        throw new VoteValidationError(
+          "Este restaurante ha sido descalificado de la competición. No se permiten votos.",
+          "VOTO_RESTAURANTE_DESCALIFICADO"
+        );
       }
 
       const currentVotosCount = restauranteData.votosCount || 0;
       const currentPromedio = restauranteData.promedioRating || 0;
-      
+
       const nuevoVotosCount = currentVotosCount + 1;
       const nuevoPromedio = Number((((currentPromedio * currentVotosCount) + ratingGeneral) / nuevoVotosCount).toFixed(2));
 
-      // 3. Leer Estadísticas
-      const statsDoc = await transaction.get(statsRef);
-      let globalStats = statsDoc.exists() 
-        ? statsDoc.data() as EstadisticasEvento 
-        : { totalVotos: 0, totalCodigosUsados: 0, promedioGlobal: 0, totalCodigosGenerados: 0, intentosFraudeBloqueados: 0 };
-        
-      const newGlobalVotos = (globalStats.totalVotos || 0) + 1;
-      const newGlobalPromedio = Number(((((globalStats.promedioGlobal || 0) * (globalStats.totalVotos || 0)) + ratingGeneral) / newGlobalVotos).toFixed(2));
-
-      // 4. Escribir Atómicamente
-      // A) Registrar voto del usuario para este restaurante (bloquea duplicados permanentemente por UID)
+      // 3. Escribir Atómicamente (sin bloquear la transacción en global_stats)
       transaction.set(votoUsuarioRef, {
         userId: user.uid,
         userEmail: user.email || "",
@@ -857,7 +979,6 @@ export const emitirVotoConTransaccion = async (
         creadoEn: serverTimestamp()
       });
 
-      // A2) Registrar voto por correo normalizado (bloquea duplicados por correo sin importar el método de login)
       if (votoEmailRef) {
         transaction.set(votoEmailRef, {
           userId: user.uid,
@@ -870,20 +991,17 @@ export const emitirVotoConTransaccion = async (
         });
       }
 
-      // B) Quemar el código único de mesa
       transaction.update(codigoRef, {
         usado: true,
         usadoPor: user.email || user.uid,
         usadoEn: serverTimestamp(),
       });
 
-      // C) Actualizar estadísticas del restaurante
       transaction.update(restauranteRef, {
         votosCount: nuevoVotosCount,
         promedioRating: nuevoPromedio
       });
 
-      // D) Registrar voto oficial en la colección de auditoría
       transaction.set(nuevoVotoRef, {
         codigo: codigoTrimmed,
         restauranteId,
@@ -896,18 +1014,34 @@ export const emitirVotoConTransaccion = async (
         creadoEn: serverTimestamp()
       });
 
-      // E) Actualizar estadísticas globales del festival
-      transaction.set(statsRef, {
-        ...globalStats,
-        totalVotos: newGlobalVotos,
-        totalCodigosUsados: (globalStats.totalCodigosUsados || 0) + 1,
-        promedioGlobal: newGlobalPromedio
-      }, { merge: true });
+      return { nuevoVotosCount, nuevoPromedio };
     });
 
-    return { success: true, message: "¡Voto registrado exitosamente!" };
+    // Registrar localmente que el usuario ya votó en este restaurante y limpiar caché negativa
+    markLocalVotedFlag(user.uid, restauranteId, normalizedEmail);
+    recentNotVotedCache.delete(`${user.uid}_${normalizedEmail}_${restauranteId}`);
+
+    // Actualizar contadores globales de forma atómica con increment() fuera de la transacción
+    // (evita contención de escritura en global_stats cuando hay votos simultáneos en distintos locales)
+    void setDoc(statsRef, {
+      totalVotos: increment(1),
+      totalCodigosUsados: increment(1),
+    }, { merge: true }).catch((e) => console.warn("No se pudo incrementar global_stats:", e));
+
+    return {
+      success: true,
+      message: "¡Voto registrado exitosamente!",
+      nuevoVotosCount: result.nuevoVotosCount,
+      nuevoPromedio: result.nuevoPromedio,
+    };
 
   } catch (error: any) {
+    if (error instanceof VoteValidationError && error.fraudMotivo) {
+      void logFraudAttempt(error.fraudMotivo, codigoTrimmed, restauranteId);
+      if (error.fraudMotivo === "VOTO_DUPLICADO_USUARIO" || error.fraudMotivo === "VOTO_DUPLICADO_EMAIL") {
+        markLocalVotedFlag(user.uid, restauranteId, normalizedEmail);
+      }
+    }
     console.error("Error procesando el voto: ", error);
     return { success: false, message: error.message || "Ocurrió un error al procesar el voto." };
   }
@@ -936,17 +1070,44 @@ const logFraudAttempt = async (motivo: string, codigo: string, restauranteId: st
 // 2. GESTIÓN DE RESTAURANTES
 // ==========================================
 
-export const getRestaurantesFirebase = async (): Promise<Restaurante[]> => {
+const fetchCollectionCacheFirst = async <T>(
+  collectionName: "restaurantes" | "patrocinadores",
+  ttlMs: number,
+  forceRefresh: boolean
+): Promise<T[]> => {
+  const q = query(collection(db, collectionName));
+
+  if (!forceRefresh) {
+    const meta = readCatalogCacheMeta(collectionName);
+    if (meta && Date.now() - meta.fetchedAt < ttlMs) {
+      if (meta.count === 0) return [];
+      try {
+        const cachedSnap = await getDocsFromCache(q);
+        if (!cachedSnap.empty) {
+          const cachedItems: T[] = [];
+          cachedSnap.forEach((d) => {
+            cachedItems.push({ id: d.id, ...d.data() } as T);
+          });
+          return cachedItems;
+        }
+      } catch {
+        // Si la caché local no está disponible, continuar con consulta al servidor
+      }
+    }
+  }
+
+  const serverSnap = await getDocs(q);
+  const items: T[] = [];
+  serverSnap.forEach((d) => {
+    items.push({ id: d.id, ...d.data() } as T);
+  });
+  writeCatalogCacheMeta(collectionName, items.length);
+  return items;
+};
+
+export const getRestaurantesFirebase = async (forceRefresh = false): Promise<Restaurante[]> => {
   try {
-    const q = query(collection(db, "restaurantes"));
-    const querySnapshot = await getDocs(q);
-    const restaurantes: Restaurante[] = [];
-    
-    querySnapshot.forEach((doc) => {
-      restaurantes.push({ id: doc.id, ...doc.data() } as Restaurante);
-    });
-    
-    return restaurantes;
+    return await fetchCollectionCacheFirst<Restaurante>("restaurantes", RESTAURANTES_CACHE_TTL_MS, forceRefresh);
   } catch (error) {
     console.error("Error obteniendo restaurantes: ", error);
     return [];
@@ -956,6 +1117,8 @@ export const getRestaurantesFirebase = async (): Promise<Restaurante[]> => {
 export const addRestauranteFirebase = async (nuevoRestaurante: Omit<Restaurante, "id">): Promise<Restaurante | null> => {
   try {
     const docRef = await addDoc(collection(db, "restaurantes"), nuevoRestaurante);
+    invalidatePublicCatalogCache("restaurantes");
+    void bumpPublicStateFields({ catalogoVersion: increment(1) });
     return {
       id: docRef.id,
       ...nuevoRestaurante
@@ -970,6 +1133,8 @@ export const updateRestauranteVideoFirebase = async (restauranteId: string, vide
   try {
     const docRef = doc(db, "restaurantes", restauranteId);
     await updateDoc(docRef, { videoUrl: videoUrl.trim() });
+    invalidatePublicCatalogCache("restaurantes");
+    void bumpPublicStateFields({ catalogoVersion: increment(1) });
     return true;
   } catch (error) {
     console.error("Error actualizando video del restaurante: ", error);
@@ -993,6 +1158,8 @@ export const updateRestauranteFirebase = async (
     });
 
     await setDoc(docRef, cleanDatos, { merge: true });
+    invalidatePublicCatalogCache("restaurantes");
+    void bumpPublicStateFields({ catalogoVersion: increment(1) });
     return true;
   } catch (error) {
     console.error("Error actualizando información del restaurante en Firestore: ", error);
@@ -1011,6 +1178,8 @@ export const toggleDescalificarRestauranteFirebase = async (
       descalificado,
       motivoDescalificacion: motivo.trim() || (descalificado ? "Incumplimiento de las reglas oficiales del evento." : "")
     }, { merge: true });
+    invalidatePublicCatalogCache("restaurantes");
+    void bumpPublicStateFields({ catalogoVersion: increment(1) });
     return true;
   } catch (error) {
     console.error("Error cambiando estado de descalificación en Firestore: ", error);
@@ -1036,8 +1205,7 @@ export const getStatsFirebase = async (): Promise<EstadisticasEvento> => {
       }
       return data;
     } else {
-      // Valor por defecto si no existe
-      const defaultStats: EstadisticasEvento = {
+      return {
         totalVotos: 0,
         totalCodigosGenerados: 0,
         totalCodigosUsados: 0,
@@ -1046,8 +1214,6 @@ export const getStatsFirebase = async (): Promise<EstadisticasEvento> => {
         resultadosRevelados: false,
         leaderboardOculto: false
       };
-      await setDoc(statsRef, defaultStats);
-      return defaultStats;
     }
   } catch (error) {
     console.error("Error obteniendo stats: ", error);
@@ -1070,9 +1236,51 @@ export const getStatsFirebase = async (): Promise<EstadisticasEvento> => {
 };
 
 /**
+ * Escucha en tiempo real SOLO las banderas públicas del evento (estadisticas/estado_publico).
+ * A diferencia de global_stats, este documento no cambia con cada voto o log antifraude:
+ * solo cambia cuando el comité revela resultados, activa modo misterio o edita el catálogo.
+ */
+export const subscribePublicStateFirebase = (callback: (state: PublicEventState) => void) => {
+  let fallbackLoaded = false;
+  try {
+    const publicRef = doc(db, "estadisticas", PUBLIC_STATE_DOC_ID);
+    return onSnapshot(publicRef, async (docSnap) => {
+      if (docSnap.exists()) {
+        const raw = docSnap.data() as Partial<PublicEventState>;
+        const state: PublicEventState = {
+          resultadosRevelados: Boolean(raw.resultadosRevelados),
+          leaderboardOculto: Boolean(raw.leaderboardOculto),
+          catalogoVersion: Number(raw.catalogoVersion || 0),
+          patrocinadoresVersion: Number(raw.patrocinadoresVersion || 0),
+        };
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('foodfest_resultados_revelados', JSON.stringify(state.resultadosRevelados));
+          localStorage.setItem('foodfest_leaderboard_oculto', JSON.stringify(state.leaderboardOculto));
+        }
+        callback(state);
+      } else if (!fallbackLoaded) {
+        fallbackLoaded = true;
+        // Respaldo único si estado_publico aún no fue creado en Firestore
+        const stats = await getStatsFirebase();
+        callback({
+          resultadosRevelados: Boolean(stats.resultadosRevelados),
+          leaderboardOculto: Boolean(stats.leaderboardOculto),
+          catalogoVersion: 0,
+          patrocinadoresVersion: 0,
+        });
+      }
+    }, (error) => {
+      console.warn("Advertencia en escucha de estado público en tiempo real:", error);
+    });
+  } catch (e) {
+    console.error("Error suscribiendo a estado público:", e);
+    return () => {};
+  }
+};
+
+/**
  * Escucha en tiempo real las estadísticas globales y el estado de revelación de la gala.
- * Permite que todas las pantallas y usuarios conectados actualicen el Leaderboard automáticamente
- * en el momento exacto en que el comité presione "Revelar Resultados".
+ * Mantenida por compatibilidad si se requiere desde vistas administrativas.
  */
 export const subscribeStatsFirebase = (callback: (stats: EstadisticasEvento) => void) => {
   try {
@@ -1103,10 +1311,16 @@ export const subscribeStatsFirebase = (callback: (stats: EstadisticasEvento) => 
 export const setResultadosReveladosFirebase = async (revelado: boolean): Promise<{ success: boolean; error?: string }> => {
   try {
     const statsRef = doc(db, "estadisticas", STATS_DOC_ID);
-    await setDoc(statsRef, { 
-      resultadosRevelados: revelado,
-      fechaRevelacion: new Date().toISOString()
-    }, { merge: true });
+    const publicRef = doc(db, "estadisticas", PUBLIC_STATE_DOC_ID);
+    await Promise.all([
+      setDoc(statsRef, {
+        resultadosRevelados: revelado,
+        fechaRevelacion: new Date().toISOString()
+      }, { merge: true }),
+      setDoc(publicRef, {
+        resultadosRevelados: revelado,
+      }, { merge: true }),
+    ]);
     
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem('foodfest_resultados_revelados', JSON.stringify(revelado));
@@ -1114,7 +1328,6 @@ export const setResultadosReveladosFirebase = async (revelado: boolean): Promise
     return { success: true };
   } catch (e: any) {
     console.error("Error actualizando estado de revelación en Firestore:", e);
-    // Aseguramos persistencia local de respaldo
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem('foodfest_resultados_revelados', JSON.stringify(revelado));
     }
@@ -1124,14 +1337,19 @@ export const setResultadosReveladosFirebase = async (revelado: boolean): Promise
 
 /**
  * Control del Comité Organizador para ocultar/mostrar el Leaderboard con efecto misterio (borroso).
- * Reutiliza el documento único estadisticas/{STATS_DOC_ID} para no generar lecturas adicionales.
  */
 export const setLeaderboardOcultoFirebase = async (oculto: boolean): Promise<{ success: boolean; error?: string }> => {
   try {
     const statsRef = doc(db, "estadisticas", STATS_DOC_ID);
-    await setDoc(statsRef, {
-      leaderboardOculto: oculto,
-    }, { merge: true });
+    const publicRef = doc(db, "estadisticas", PUBLIC_STATE_DOC_ID);
+    await Promise.all([
+      setDoc(statsRef, {
+        leaderboardOculto: oculto,
+      }, { merge: true }),
+      setDoc(publicRef, {
+        leaderboardOculto: oculto,
+      }, { merge: true }),
+    ]);
 
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem('foodfest_leaderboard_oculto', JSON.stringify(oculto));
@@ -1239,15 +1457,9 @@ export const getCodigosFirebase = async (): Promise<CodigoVoto[]> => {
 // 5. PATROCINADORES
 // ==========================================
 
-export const getPatrocinadoresFirebase = async (): Promise<Patrocinador[]> => {
+export const getPatrocinadoresFirebase = async (forceRefresh = false): Promise<Patrocinador[]> => {
   try {
-    const q = query(collection(db, "patrocinadores"));
-    const snapshot = await getDocs(q);
-    const patroc: Patrocinador[] = [];
-    snapshot.forEach(doc => {
-      patroc.push({ id: doc.id, ...doc.data() } as Patrocinador);
-    });
-    return patroc;
+    return await fetchCollectionCacheFirst<Patrocinador>("patrocinadores", PATROCINADORES_CACHE_TTL_MS, forceRefresh);
   } catch (e) {
     console.error("Error obteniendo patrocinadores:", e);
     return [];
@@ -1257,6 +1469,8 @@ export const getPatrocinadoresFirebase = async (): Promise<Patrocinador[]> => {
 export const addPatrocinadorFirebase = async (nuevoPatrocinador: Omit<Patrocinador, "id">): Promise<Patrocinador | null> => {
   try {
     const docRef = await addDoc(collection(db, "patrocinadores"), nuevoPatrocinador);
+    invalidatePublicCatalogCache("patrocinadores");
+    void bumpPublicStateFields({ patrocinadoresVersion: increment(1) });
     return {
       id: docRef.id,
       ...nuevoPatrocinador
@@ -1310,6 +1524,8 @@ export const setPatrocinadorPrincipalFirebase = async (patrocinadorId: string): 
     }
     
     await batch.commit();
+    invalidatePublicCatalogCache("patrocinadores");
+    void bumpPublicStateFields({ patrocinadoresVersion: increment(1) });
     return true;
   } catch (error) {
     console.error("Error actualizando patrocinador principal en Firebase:", error);
@@ -1355,7 +1571,7 @@ export const loginRestauranteCredenciales = async (
       sessionStorage.removeItem(REST_ATTEMPTS_KEY);
     }
 
-    const restaurantes = await getRestaurantesFirebase();
+    const restaurantes = await getRestaurantesFirebase(true);
 
     // Validación estricta: solo se aceptan las credenciales EXPLÍCITAS
     // (usuarioAcceso / claveAcceso) asignadas por el comité al restaurante.

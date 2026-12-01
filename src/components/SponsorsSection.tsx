@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { Patrocinador } from '../types';
@@ -10,11 +10,15 @@ interface SponsorsSectionProps {
   patrocinadores: Patrocinador[];
 }
 
-export const SponsorsSection: React.FC<SponsorsSectionProps> = ({ patrocinadores }) => {
+export const SponsorsSection: React.FC<SponsorsSectionProps> = React.memo(({ patrocinadores }) => {
   const sectionRef = useRef<HTMLElement>(null);
+  const sponsorIdsKey = useMemo(
+    () => patrocinadores.map(p => p.id).join('|'),
+    [patrocinadores]
+  );
 
   useLayoutEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!sponsorIdsKey || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const context = gsap.context(() => {
       gsap.from('[data-sponsors-header]', {
         opacity: 0,
@@ -36,28 +40,33 @@ export const SponsorsSection: React.FC<SponsorsSectionProps> = ({ patrocinadores
       });
     }, sectionRef);
     return () => context.revert();
-  }, [patrocinadores]);
+  }, [sponsorIdsKey]);
 
   // Determine apex of the pyramid: TWO "Patrocinador Oficial Principal" sponsors
-  const principalSponsors = patrocinadores.filter(
-    p => p.esPrincipal || p.tipo === 'Patrocinador Oficial Principal' || p.tipo === 'Principal'
-  );
+  const { apexSponsors, secondarySponsors } = useMemo(() => {
+    const principalSponsors = patrocinadores.filter(
+      p => p.esPrincipal || p.tipo === 'Patrocinador Oficial Principal' || p.tipo === 'Principal'
+    );
 
-  let apexSponsors: Patrocinador[] = [];
-  if (principalSponsors.length >= 2) {
-    apexSponsors = principalSponsors.slice(0, 2);
-  } else if (principalSponsors.length === 1) {
-    apexSponsors = [principalSponsors[0]];
-    const others = patrocinadores.filter(p => p.id !== principalSponsors[0].id);
-    if (others.length > 0) {
-      apexSponsors.push(others[0]);
+    let apex: Patrocinador[] = [];
+    if (principalSponsors.length >= 2) {
+      apex = principalSponsors.slice(0, 2);
+    } else if (principalSponsors.length === 1) {
+      apex = [principalSponsors[0]];
+      const others = patrocinadores.filter(p => p.id !== principalSponsors[0].id);
+      if (others.length > 0) {
+        apex.push(others[0]);
+      }
+    } else if (patrocinadores.length > 0) {
+      apex = patrocinadores.slice(0, Math.min(2, patrocinadores.length));
     }
-  } else if (patrocinadores.length > 0) {
-    apexSponsors = patrocinadores.slice(0, Math.min(2, patrocinadores.length));
-  }
 
-  const apexIds = new Set(apexSponsors.map(p => p.id));
-  const secondarySponsors = patrocinadores.filter(p => !apexIds.has(p.id));
+    const apexIds = new Set(apex.map(p => p.id));
+    return {
+      apexSponsors: apex,
+      secondarySponsors: patrocinadores.filter(p => !apexIds.has(p.id)),
+    };
+  }, [patrocinadores]);
 
   return (
     <section ref={sectionRef} id="patrocinadores" className="py-12 sm:py-20 bg-black/60 backdrop-blur-[2px] border-t border-stone-900/80 scroll-mt-20 relative overflow-hidden">
@@ -240,5 +249,5 @@ export const SponsorsSection: React.FC<SponsorsSectionProps> = ({ patrocinadores
       </div>
     </section>
   );
-};
+});
 

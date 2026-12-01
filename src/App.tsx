@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Navbar } from './components/Navbar';
 import { Hero3D } from './components/Hero3D';
@@ -6,32 +6,49 @@ import { BurgersGallery } from './components/BurgersGallery';
 import { LeaderboardAnonimo } from './components/LeaderboardAnonimo';
 import { SponsorsSection } from './components/SponsorsSection';
 import { RestaurantDetailView } from './components/RestaurantDetailView';
-import { AdminPortalView } from './components/AdminPortalView';
-import { SponsorCheckinView } from './components/SponsorCheckinView';
 import { Footer } from './components/Footer';
 import { LavaLampBackground } from './components/LavaLampBackground';
 import { FullScreenLoader } from './components/FullScreenLoader';
-import { Restaurante, Patrocinador, EstadisticasEvento, UsuarioAuth } from './types';
+import { Restaurante, Patrocinador, UsuarioAuth } from './types';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import { 
   getRestaurantesFirebase, 
-  getStatsFirebase, 
   getPatrocinadoresFirebase,
+  invalidatePublicCatalogCache,
   loginWithGoogle,
   logoutFirebase,
   onAuthChange,
-  purgeAdminLeftoverComensal,
-  subscribeStatsFirebase
+  subscribePublicStateFirebase,
+  PublicEventState
 } from './services/firebaseService';
+
+const AdminPortalView = lazy(() =>
+  import('./components/AdminPortalView').then((m) => ({ default: m.AdminPortalView }))
+);
+const SponsorCheckinView = lazy(() =>
+  import('./components/SponsorCheckinView').then((m) => ({ default: m.SponsorCheckinView }))
+);
 
 export type AppView = 'home' | 'restaurant' | 'admin' | 'sponsor_checkin';
 
 export default function App() {
   const [restaurantes, setRestaurantes] = useState<Restaurante[]>([]);
   const [patrocinadores, setPatrocinadores] = useState<Patrocinador[]>([]);
-  const [stats, setStats] = useState<EstadisticasEvento>({
-    totalVotos: 0, totalCodigosGenerados: 0, totalCodigosUsados: 0, promedioGlobal: 0, intentosFraudeBloqueados: 0
+  const [publicState, setPublicState] = useState<PublicEventState>(() => {
+    let resultadosRevelados = false;
+    let leaderboardOculto = false;
+    try {
+      resultadosRevelados = localStorage.getItem('foodfest_resultados_revelados') === 'true';
+      leaderboardOculto = localStorage.getItem('foodfest_leaderboard_oculto') === 'true';
+    } catch {}
+    return {
+      resultadosRevelados,
+      leaderboardOculto,
+      catalogoVersion: 0,
+      patrocinadoresVersion: 0,
+    };
   });
+  const prevPublicStateRef = useRef<PublicEventState | null>(null);
 
   // Current logged in Google user
   const [currentUser, setCurrentUser] = useState<UsuarioAuth | null>(null);
@@ -46,20 +63,24 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isLoadingData, setIsLoadingData] = useState(true);
 
-  const refreshData = async () => {
-    // 1. Obtener de Firebase
-    const dataRestaurantes = await getRestaurantesFirebase();
-    const dataStats = await getStatsFirebase();
-    const dataPatrocinadores = await getPatrocinadoresFirebase();
-    
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+  }, []);
+
+  const refreshData = useCallback(async (forceRefresh = false) => {
+    // Obtener catálogo en paralelo desde Firebase (o caché persistente dentro de TTL)
+    const [dataRestaurantes, dataPatrocinadores] = await Promise.all([
+      getRestaurantesFirebase(forceRefresh),
+      getPatrocinadoresFirebase(forceRefresh),
+    ]);
+
     setRestaurantes(dataRestaurantes);
-    setStats(dataStats);
     setPatrocinadores(dataPatrocinadores);
     setIsLoadingData(false);
-  };
+  }, []);
 
   // Sync state from URL query parameters (e.g. ?restaurante=id, ?patrocinador=id o ruta secreta ?comite)
-  const syncFromUrl = () => {
+  const syncFromUrl = useCallback(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const restParam = params.get('restaurante');
@@ -89,20 +110,16 @@ export default function App() {
         setSelectedSponsorId(null);
       }
     }
-  };
+  }, []);
 
   useEffect(() => {
-    refreshData();
+    void refreshData(false);
     syncFromUrl();
 
-    // Listen to Google Authentication status
+    // Listen to Google Authentication status (incluye validación de admins/{uid} una sola vez cuando Auth está listo)
     const unsubscribeAuth = onAuthChange((user) => {
       setCurrentUser(user);
     });
-
-    // Purga anti-residuo: si localStorage contiene una cuenta del comité como
-    // comensal (estado heredado de versiones previas), se limpia al arrancar
-    purgeAdminLeftoverComensal();
 
     // Errores silenciosos del login con Google por redirect (móviles/Safari):
     // getRedirectResult no puede mostrar UI, así que notificamos con un toast
@@ -112,9 +129,28 @@ export default function App() {
     };
     window.addEventListener('foodfest:auth-redirect-error', handleAuthRedirectError);
 
-    // Escucha en tiempo real del estado de estadísticas y revelación de la gala
-    const unsubscribeStats = subscribeStatsFirebase((newStats) => {
-      setStats(newStats);
+    // Escucha en tiempo real SOLO del documento ligero de estado público (revelación, modo misterio y versiones de catálogo)
+    const unsubscribePublicState = subscribePublicStateFirebase((newState) => {
+      const prev = prevPublicStateRef.current;
+      prevPublicStateRef.current = newState;
+      setPublicState(newState);
+
+      if (prev) {
+        const shouldRefreshRestaurantes =
+          newState.catalogoVersion !== prev.catalogoVersion ||
+          (!prev.resultadosRevelados && newState.resultadosRevelados);
+        const shouldRefreshPatrocinadores =
+          newState.patrocinadoresVersion !== prev.patrocinadoresVersion;
+
+        if (shouldRefreshRestaurantes) {
+          invalidatePublicCatalogCache('restaurantes');
+          void getRestaurantesFirebase(true).then(setRestaurantes);
+        }
+        if (shouldRefreshPatrocinadores) {
+          invalidatePublicCatalogCache('patrocinadores');
+          void getPatrocinadoresFirebase(true).then(setPatrocinadores);
+        }
+      }
     });
 
     // Handle browser Back / Forward buttons
@@ -127,11 +163,11 @@ export default function App() {
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('foodfest:auth-redirect-error', handleAuthRedirectError);
       unsubscribeAuth();
-      unsubscribeStats();
+      unsubscribePublicState();
     };
-  }, []);
+  }, [refreshData, syncFromUrl, showToast]);
 
-  const navigateToHome = (targetSectionId?: string) => {
+  const navigateToHome = useCallback((targetSectionId?: string) => {
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', window.location.pathname);
     }
@@ -154,25 +190,25 @@ export default function App() {
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  };
+  }, []);
 
-  const navigateToRestaurant = (restaurantId: string) => {
+  const navigateToRestaurant = useCallback((restaurantId: string) => {
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', `${window.location.pathname}?restaurante=${restaurantId}`);
     }
     setSelectedRestaurantId(restaurantId);
     setCurrentView('restaurant');
-  };
+  }, []);
 
-  const navigateToAdmin = () => {
+  const navigateToAdmin = useCallback(() => {
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', `${window.location.pathname}?comite`);
     }
     setSelectedRestaurantId(null);
     setCurrentView('admin');
-  };
+  }, []);
 
-  const handleNavigateSection = (sectionId: string) => {
+  const handleNavigateSection = useCallback((sectionId: string) => {
     if (currentView !== 'home') {
       navigateToHome(sectionId);
       return;
@@ -187,16 +223,31 @@ export default function App() {
         el.scrollIntoView({ behavior: 'smooth' });
       }
     }
-  };
+  }, [currentView, navigateToHome]);
 
-  const handleVoteSuccess = () => {
-    refreshData();
+  const handleVoteSuccess = useCallback((
+    restauranteId?: string,
+    nuevoVotosCount?: number,
+    nuevoPromedio?: number
+  ) => {
+    if (restauranteId && typeof nuevoVotosCount === 'number' && typeof nuevoPromedio === 'number') {
+      // Actualización optimista inmediata del restaurante votado sin re-descargar todo el catálogo Base64
+      setRestaurantes((prev) =>
+        prev.map((r) =>
+          r.id === restauranteId
+            ? { ...r, votosCount: nuevoVotosCount, promedioRating: nuevoPromedio }
+            : r
+        )
+      );
+    } else {
+      void getRestaurantesFirebase(true).then(setRestaurantes);
+    }
     showToast('¡Voto verificado con éxito! Actualizado en el ranking atómico.');
-  };
+  }, [showToast]);
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-  };
+  const handleBackToGallery = useCallback(() => navigateToHome('hamburguesas'), [navigateToHome]);
+  const handleBackToHero = useCallback(() => navigateToHome('hero'), [navigateToHome]);
+  const handleExploreBurgers = useCallback(() => handleNavigateSection('hamburguesas'), [handleNavigateSection]);
 
   const currentRestaurant = restaurantes.find((r) => r.id === selectedRestaurantId);
 
@@ -272,8 +323,8 @@ export default function App() {
         <div className="relative z-10">
           <RestaurantDetailView
             restaurante={currentRestaurant}
-            onBack={() => navigateToHome('hamburguesas')}
-            onGoHome={() => navigateToHome('hero')}
+            onBack={handleBackToGallery}
+            onGoHome={handleBackToHero}
             onVoteCompleted={handleVoteSuccess}
             currentUser={currentUser}
             onLogin={loginWithGoogle}
@@ -307,12 +358,14 @@ export default function App() {
       {/* VIEW 2: DEDICATED PROTECTED ADMIN PORTAL (Requires Credentials) */}
       {currentView === 'admin' && (
         <div className="relative z-10">
-          <AdminPortalView
-            restaurantes={restaurantes}
-            patrocinadores={patrocinadores}
-            onRestaurantesUpdated={refreshData}
-            onExitToPublic={() => navigateToHome('hero')}
-          />
+          <Suspense fallback={<FullScreenLoader label="Cargando Portal del Comité..." />}>
+            <AdminPortalView
+              restaurantes={restaurantes}
+              patrocinadores={patrocinadores}
+              onRestaurantesUpdated={() => void refreshData(true)}
+              onExitToPublic={handleBackToHero}
+            />
+          </Suspense>
         </div>
       )}
 
@@ -320,12 +373,14 @@ export default function App() {
       {currentView === 'sponsor_checkin' && (
         <div className="relative z-10 flex-1">
           {selectedSponsorId ? (
-            <SponsorCheckinView
-              patrocinadorId={selectedSponsorId}
-              patrocinadores={patrocinadores}
-              restaurantes={restaurantes}
-              onBackToHome={() => navigateToHome('hero')}
-            />
+            <Suspense fallback={<FullScreenLoader label="Cargando Registro de Tienda..." />}>
+              <SponsorCheckinView
+                patrocinadorId={selectedSponsorId}
+                patrocinadores={patrocinadores}
+                restaurantes={restaurantes}
+                onBackToHome={handleBackToHero}
+              />
+            </Suspense>
           ) : (
             <div className="min-h-[60vh] flex flex-col items-center justify-center p-6 text-center space-y-4">
               <AlertCircle className="w-12 h-12 text-[#A40B03]" />
@@ -350,7 +405,7 @@ export default function App() {
           {/* 1. Hero Presentation Section */}
           <div id="hero">
             <Hero3D
-              onExploreBurgers={() => handleNavigateSection('hamburguesas')}
+              onExploreBurgers={handleExploreBurgers}
             />
           </div>
 
@@ -363,8 +418,8 @@ export default function App() {
           {/* 3. Real-Time Leaderboard (Anonymous during contest; Revealed when admin finishes gala) */}
           <LeaderboardAnonimo
             restaurantes={restaurantes}
-            resultadosRevelados={Boolean(stats.resultadosRevelados)}
-            leaderboardOculto={Boolean(stats.leaderboardOculto)}
+            resultadosRevelados={publicState.resultadosRevelados}
+            leaderboardOculto={publicState.leaderboardOculto}
           />
 
           {/* 4. Official Sponsors */}

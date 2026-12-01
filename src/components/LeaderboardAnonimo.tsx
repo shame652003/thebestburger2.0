@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { motion } from 'motion/react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
@@ -13,15 +13,38 @@ interface LeaderboardAnonimoProps {
   leaderboardOculto?: boolean;
 }
 
-export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
+export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = React.memo(({
   restaurantes,
   resultadosRevelados = false,
   leaderboardOculto = false,
 }) => {
   const sectionRef = useRef<HTMLElement>(null);
 
+  // Los restaurantes descalificados quedan completamente fuera del Leaderboard oficial en vivo
+  const sorted = useMemo(() => {
+    return [...restaurantes]
+      .filter(r => !r.descalificado)
+      .sort((a, b) => {
+        if (b.promedioRating === a.promedioRating) {
+          return b.votosCount - a.votosCount;
+        }
+        return b.promedioRating - a.promedioRating;
+      });
+  }, [restaurantes]);
+
+  const rankById = useMemo(() => {
+    const map = new Map<string, number>();
+    sorted.forEach((item, index) => map.set(item.id, index + 1));
+    return map;
+  }, [sorted]);
+
+  const activeParticipantIdsKey = useMemo(
+    () => sorted.map(r => r.id).sort().join('|'),
+    [sorted]
+  );
+
   useLayoutEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!activeParticipantIdsKey || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const context = gsap.context(() => {
       gsap.utils.toArray<HTMLElement>('[data-rank-item]').forEach((item, index) => {
         gsap.from(item, {
@@ -36,27 +59,19 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
       });
     }, sectionRef);
     return () => context.revert();
-  }, [restaurantes]);
-
-  // Los restaurantes descalificados quedan completamente fuera del Leaderboard oficial en vivo
-  const sorted = [...restaurantes]
-    .filter(r => !r.descalificado)
-    .sort((a, b) => {
-      if (b.promedioRating === a.promedioRating) {
-        return b.votosCount - a.votosCount;
-      }
-      return b.promedioRating - a.promedioRating;
-    });
+  }, [activeParticipantIdsKey]);
 
   // Top 3 for podium (solo participantes en competencia)
-  const first = sorted[0];
-  const second = sorted[1];
-  const third = sorted[2];
-  const podiumList = [
-    { item: second, rank: 2, label: 'Plata', color: 'from-slate-400 to-slate-600', border: 'border-slate-400/50', height: 'h-40 sm:h-48' },
-    { item: first, rank: 1, label: 'Oro', color: 'from-[#A40B03] to-[#7A0802]', border: 'border-[#A40B03] shadow-[0_0_35px_rgba(164,11,3,0.4)]', height: 'h-48 sm:h-60' },
-    { item: third, rank: 3, label: 'Bronce', color: 'from-amber-700 to-amber-900', border: 'border-amber-700/50', height: 'h-36 sm:h-44' },
-  ].filter(p => p.item !== undefined);
+  const podiumList = useMemo(() => {
+    const first = sorted[0];
+    const second = sorted[1];
+    const third = sorted[2];
+    return [
+      { item: second, rank: 2, label: 'Plata', color: 'from-slate-400 to-slate-600', border: 'border-slate-400/50', height: 'h-40 sm:h-48' },
+      { item: first, rank: 1, label: 'Oro', color: 'from-[#A40B03] to-[#7A0802]', border: 'border-[#A40B03] shadow-[0_0_35px_rgba(164,11,3,0.4)]', height: 'h-48 sm:h-60' },
+      { item: third, rank: 3, label: 'Bronce', color: 'from-amber-700 to-amber-900', border: 'border-amber-700/50', height: 'h-36 sm:h-44' },
+    ].filter(p => p.item !== undefined);
+  }, [sorted]);
 
   return (
     <section ref={sectionRef} id="ranking" className="py-12 sm:py-20 bg-gradient-to-b from-black/60 via-[#0D0505]/50 to-black/60 backdrop-blur-[2px] border-t border-stone-900/80 scroll-mt-20 relative overflow-hidden">
@@ -137,7 +152,7 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
               {podiumList.map(({ item, rank, label, color, border, height }) => {
                 const isLeader = rank === 1;
                 const ratingFormatted = item.votosCount === 0 ? "0.00" : item.promedioRating.toFixed(2);
-                const displayIndex = sorted.findIndex(s => s.id === item.id) + 1;
+                const displayIndex = rankById.get(item.id) ?? rank;
 
                 return (
                   <div
@@ -163,6 +178,8 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
                           <img 
                             src={item.fotoUrl || item.logoUrl} 
                             alt={item.nombreHamburguesa} 
+                            loading="lazy"
+                            decoding="async"
                             className="w-12 h-12 sm:w-16 sm:h-16 rounded-2xl object-cover border-2 border-amber-400/70 shadow-lg"
                           />
                           <div className={`absolute -bottom-2 -right-2 w-6 h-6 rounded-full flex items-center justify-center font-black text-xs bg-gradient-to-br ${color} text-[#FFF9ED] border border-white/20 shadow`}>
@@ -237,7 +254,7 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
               </div>
 
               {remainingParticipants.map((item) => {
-                const rankNumber = sorted.findIndex(s => s.id === item.id) + 1;
+                const rankNumber = rankById.get(item.id) ?? 0;
                 const ratingFormatted = item.votosCount === 0 ? "0.00" : item.promedioRating.toFixed(2);
 
                 return (
@@ -262,6 +279,8 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
                           <img 
                             src={item.fotoUrl || item.logoUrl} 
                             alt={item.nombreHamburguesa} 
+                            loading="lazy"
+                            decoding="async"
                             className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl object-cover border border-stone-800 shrink-0"
                           />
                         )}
@@ -368,5 +387,5 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = ({
       </div>
     </section>
   );
-};
+});
 

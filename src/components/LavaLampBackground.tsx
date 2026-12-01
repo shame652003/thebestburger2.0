@@ -22,9 +22,10 @@ export const LavaLampBackground: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animationFrameId: number;
+    let animationFrameId: number | null = null;
     let width = 0;
     let height = 0;
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     // Scale down resolution for ultra-high performance & smoother blur
     const scale = 0.5;
@@ -53,16 +54,7 @@ export const LavaLampBackground: React.FC = () => {
 
     let lastTime = performance.now();
 
-    const render = (time: number) => {
-      if (document.hidden) {
-        // Pause while tab is inactive to preserve 100% battery & CPU
-        animationFrameId = requestAnimationFrame(render);
-        return;
-      }
-
-      const dt = Math.min(32, time - lastTime);
-      lastTime = time;
-
+    const drawFrame = (dt: number) => {
       const cw = canvas.width;
       const ch = canvas.height;
 
@@ -136,14 +128,44 @@ export const LavaLampBackground: React.FC = () => {
 
       // Reset composite operation
       ctx.globalCompositeOperation = 'source-over';
+    };
 
+    const render = (time: number) => {
+      if (document.hidden) {
+        animationFrameId = null;
+        return;
+      }
+
+      const dt = Math.min(32, time - lastTime);
+      lastTime = time;
+      drawFrame(dt);
       animationFrameId = requestAnimationFrame(render);
     };
 
-    animationFrameId = requestAnimationFrame(render);
+    const handleVisibilityChange = () => {
+      if (prefersReducedMotion) return;
+      if (document.hidden) {
+        if (animationFrameId !== null) {
+          cancelAnimationFrame(animationFrameId);
+          animationFrameId = null;
+        }
+      } else if (animationFrameId === null) {
+        lastTime = performance.now();
+        animationFrameId = requestAnimationFrame(render);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    if (prefersReducedMotion) {
+      drawFrame(16);
+    } else if (!document.hidden) {
+      animationFrameId = requestAnimationFrame(render);
+    }
 
     return () => {
-      cancelAnimationFrame(animationFrameId);
+      if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('resize', resize);
     };
   }, []);
