@@ -890,6 +890,51 @@ class VoteValidationError extends Error {
   }
 }
 
+const validateCodeAndRestaurantForVote = (
+  codigoDoc: any,
+  restauranteDoc: any,
+  restauranteId: string,
+  ratingGeneral: number
+) => {
+  // 1. Validar Código
+  if (!codigoDoc.exists()) {
+    throw new VoteValidationError("El código ingresado no existe o no es válido.", "CÓDIGO_INEXISTENTE");
+  }
+
+  const codigoData = codigoDoc.data() as CodigoVoto;
+
+  if (codigoData.usado) {
+    throw new VoteValidationError("Este código ya ha sido utilizado para votar.", "CÓDIGO_YA_USADO");
+  }
+
+  if (codigoData.restauranteId && codigoData.restauranteId !== restauranteId) {
+    const perteneceMsg = codigoData.restauranteNombre
+      ? `Este código no pertenece al restaurante seleccionado (pertenece a ${codigoData.restauranteNombre}).`
+      : "Este código no pertenece a este restaurante.";
+    throw new VoteValidationError(perteneceMsg, "MISMATCH_RESTAURANTE");
+  }
+
+  // 2. Validar Restaurante
+  if (!restauranteDoc.exists()) {
+    throw new VoteValidationError("El restaurante especificado no existe.");
+  }
+
+  const restauranteData = restauranteDoc.data() as Restaurante;
+  if (restauranteData.descalificado) {
+    throw new VoteValidationError(
+      "Este restaurante ha sido descalificado de la competición. No se permiten votos.",
+      "VOTO_RESTAURANTE_DESCALIFICADO"
+    );
+  }
+
+  const currentVotosCount = restauranteData.votosCount || 0;
+  const currentPromedio = restauranteData.promedioRating || 0;
+  const nuevoVotosCount = currentVotosCount + 1;
+  const nuevoPromedio = Number((((currentPromedio * currentVotosCount) + ratingGeneral) / nuevoVotosCount).toFixed(2));
+
+  return { codigoData, restauranteData, nuevoVotosCount, nuevoPromedio };
+};
+
 export const emitirVotoConTransaccion = async (
   codigoIngresado: string,
   restauranteId: string,
@@ -936,39 +981,12 @@ export const emitirVotoConTransaccion = async (
         );
       }
 
-      // 1. Validar Código
-      if (!codigoDoc.exists()) {
-        throw new VoteValidationError("El código ingresado no existe o no es válido.", "CÓDIGO_INEXISTENTE");
-      }
-
-      const codigoData = codigoDoc.data() as CodigoVoto;
-
-      if (codigoData.usado) {
-        throw new VoteValidationError("Este código ya ha sido utilizado para votar.", "CÓDIGO_YA_USADO");
-      }
-
-      if (codigoData.restauranteId && codigoData.restauranteId !== restauranteId) {
-        throw new VoteValidationError("Este código no pertenece a este restaurante.", "MISMATCH_RESTAURANTE");
-      }
-
-      // 2. Validar Restaurante
-      if (!restauranteDoc.exists()) {
-        throw new VoteValidationError("El restaurante especificado no existe.");
-      }
-
-      const restauranteData = restauranteDoc.data() as Restaurante;
-      if (restauranteData.descalificado) {
-        throw new VoteValidationError(
-          "Este restaurante ha sido descalificado de la competición. No se permiten votos.",
-          "VOTO_RESTAURANTE_DESCALIFICADO"
-        );
-      }
-
-      const currentVotosCount = restauranteData.votosCount || 0;
-      const currentPromedio = restauranteData.promedioRating || 0;
-
-      const nuevoVotosCount = currentVotosCount + 1;
-      const nuevoPromedio = Number((((currentPromedio * currentVotosCount) + ratingGeneral) / nuevoVotosCount).toFixed(2));
+      const { nuevoVotosCount, nuevoPromedio } = validateCodeAndRestaurantForVote(
+        codigoDoc,
+        restauranteDoc,
+        restauranteId,
+        ratingGeneral
+      );
 
       // 3. Escribir Atómicamente (sin bloquear la transacción en global_stats)
       transaction.set(votoUsuarioRef, {
@@ -1046,6 +1064,216 @@ export const emitirVotoConTransaccion = async (
     }
     console.error("Error procesando el voto: ", error);
     return { success: false, message: error.message || "Ocurrió un error al procesar el voto." };
+  }
+};
+
+export interface CommitteeCodeCheckResult {
+  success: boolean;
+  exists: boolean;
+  usado?: boolean;
+  restauranteId?: string;
+  restauranteNombre?: string;
+  usadoPor?: string;
+  error?: string;
+}
+
+/**
+ * Consulta puntual en Firestore del estado de un código desde el Portal del Comité.
+ */
+export const verificarEstadoCodigoComiteFirebase = async (
+  codigoIngresado: string
+): Promise<CommitteeCodeCheckResult> => {
+  const currentAdmin = auth.currentUser;
+  if (!currentAdmin || !(await isAdminUidFirebase(currentAdmin.uid))) {
+    return { success: false, exists: false, error: "Sesión del comité no autorizada." };
+  }
+
+  const codigoTrimmed = codigoIngresado.trim().toUpperCase();
+  if (!codigoTrimmed) {
+    return { success: false, exists: false, error: "Ingresa un código para verificar." };
+  }
+
+  try {
+    const snap = await getDoc(doc(db, "codigos", codigoTrimmed));
+    if (!snap.exists()) {
+      return { success: true, exists: false };
+    }
+    const data = snap.data() as CodigoVoto & { usadoPor?: string };
+    return {
+      success: true,
+      exists: true,
+      usado: Boolean(data.usado),
+      restauranteId: data.restauranteId,
+      restauranteNombre: data.restauranteNombre,
+      usadoPor: data.usadoPor,
+    };
+  } catch (error: any) {
+    console.error("Error verificando código desde el comité:", error);
+    return { success: false, exists: false, error: error.message || "Error consultando el código." };
+  }
+};
+
+export interface CanjeManualComiteParams {
+  codigoIngresado: string;
+  restauranteId: string;
+  correoCliente: string;
+  ratingGeneral: number;
+  criterios: CriteriosVoto;
+  comentario?: string;
+}
+
+/**
+ * Canje manual de un código desde el Comité Organizador (voto asistido sin registro previo).
+ * Respeta el mismo esquema, transacción atómica y regla de unicidad por correo+restaurante
+ * que el flujo público de producción.
+ */
+export const canjearCodigoManualComiteFirebase = async (
+  params: CanjeManualComiteParams
+): Promise<{
+  success: boolean;
+  message: string;
+  votoId?: string;
+  codigo?: string;
+  nuevoVotosCount?: number;
+  nuevoPromedio?: number;
+}> => {
+  const currentAdmin = auth.currentUser;
+  if (!currentAdmin || !(await isAdminUidFirebase(currentAdmin.uid))) {
+    return {
+      success: false,
+      message: "Sesión del comité no autorizada. Vuelve a iniciar sesión en el portal administrativo.",
+    };
+  }
+
+  const cleanEmail = params.correoCliente.trim().toLowerCase();
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+    return { success: false, message: "Ingresa un correo electrónico válido del comensal." };
+  }
+
+  const codigoTrimmed = params.codigoIngresado.trim().toUpperCase();
+  if (!codigoTrimmed) {
+    return { success: false, message: "Ingresa el código del comprobante." };
+  }
+
+  if (!params.restauranteId) {
+    return { success: false, message: "Selecciona un restaurante participante." };
+  }
+
+  const { ratingGeneral, criterios } = params;
+  if (!Number.isFinite(ratingGeneral) || ratingGeneral < 1 || ratingGeneral > 5) {
+    return { success: false, message: "La calificación global debe ser entre 1 y 5 estrellas." };
+  }
+
+  const criteriosValores = Object.values(criterios);
+  if (criteriosValores.length < 4 || criteriosValores.some((v) => !Number.isFinite(v) || v < 1 || v > 5)) {
+    return { success: false, message: "Debes calificar los 4 criterios técnicos (de 1 a 5 cada uno)." };
+  }
+
+  const normalizedEmail = normalizeEmailKey(cleanEmail);
+  if (!normalizedEmail) {
+    return { success: false, message: "El correo ingresado no es válido." };
+  }
+
+  const codigoRef = doc(db, "codigos", codigoTrimmed);
+  const restauranteRef = doc(db, "restaurantes", params.restauranteId);
+  const nuevoVotoId = crypto.randomUUID();
+  const nuevoVotoRef = doc(db, "votos", nuevoVotoId);
+  const statsRef = doc(db, "estadisticas", STATS_DOC_ID);
+  const votoEmailRef = doc(db, "votos_usuarios", `email_${normalizedEmail}_${params.restauranteId}`);
+  const syntheticUserId = `manual_${normalizedEmail}`;
+  const customerName = cleanEmail.split("@")[0] || "Comensal Food Fest";
+  const comentarioTrimmed = (params.comentario || "").trim();
+
+  try {
+    const result = await runTransaction(db, async (transaction) => {
+      const [votoEmailDoc, codigoDoc, restauranteDoc] = await Promise.all([
+        transaction.get(votoEmailRef),
+        transaction.get(codigoRef),
+        transaction.get(restauranteRef),
+      ]);
+
+      if (votoEmailDoc.exists()) {
+        throw new VoteValidationError(
+          `El correo (${cleanEmail}) ya registró un voto para este restaurante. Cada persona puede votar una sola vez por restaurante.`
+        );
+      }
+
+      const { nuevoVotosCount, nuevoPromedio } = validateCodeAndRestaurantForVote(
+        codigoDoc,
+        restauranteDoc,
+        params.restauranteId,
+        ratingGeneral
+      );
+
+      transaction.set(votoEmailRef, {
+        userId: syntheticUserId,
+        userEmail: cleanEmail,
+        userName: customerName,
+        restauranteId: params.restauranteId,
+        codigo: codigoTrimmed,
+        ratingGeneral,
+        creadoEn: serverTimestamp(),
+      });
+
+      transaction.update(codigoRef, {
+        usado: true,
+        usadoPor: cleanEmail,
+        usadoEn: serverTimestamp(),
+      });
+
+      transaction.update(restauranteRef, {
+        votosCount: nuevoVotosCount,
+        promedioRating: nuevoPromedio,
+      });
+
+      transaction.set(nuevoVotoRef, {
+        codigo: codigoTrimmed,
+        restauranteId: params.restauranteId,
+        ratingGeneral,
+        criterios,
+        comentario: comentarioTrimmed,
+        userId: syntheticUserId,
+        userEmail: cleanEmail,
+        userName: customerName,
+        creadoEn: serverTimestamp(),
+      });
+
+      return { nuevoVotosCount, nuevoPromedio };
+    });
+
+    invalidatePublicCatalogCache("restaurantes");
+
+    void setDoc(
+      statsRef,
+      {
+        totalVotos: increment(1),
+        totalCodigosUsados: increment(1),
+      },
+      { merge: true }
+    ).catch((e) => console.warn("No se pudo incrementar global_stats en canje manual:", e));
+
+    return {
+      success: true,
+      message: `Código ${codigoTrimmed} canjeado exitosamente para ${cleanEmail}.`,
+      votoId: nuevoVotoId,
+      codigo: codigoTrimmed,
+      nuevoVotosCount: result.nuevoVotosCount,
+      nuevoPromedio: result.nuevoPromedio,
+    };
+  } catch (error: any) {
+    console.error("Error en canje manual del comité:", error);
+    if (error?.code === "permission-denied") {
+      return {
+        success: false,
+        message:
+          `Permiso denegado por Firestore Rules: la cuenta del comité (${currentAdmin.email || currentAdmin.uid}) debe tener el correo verificado (email_verified) o habilitar isCommitteeAdmin() en create de /votos y /votos_usuarios.`,
+      };
+    }
+    return {
+      success: false,
+      message: error?.message || "No se pudo completar el canje manual del código.",
+    };
   }
 };
 

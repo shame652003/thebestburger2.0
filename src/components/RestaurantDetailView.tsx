@@ -54,6 +54,12 @@ import {
   refreshEmailVerificationStatus,
   logoutFirebase 
 } from '../services/firebaseService';
+import {
+  CODIGO_PREFIJO,
+  CODIGO_SUFFIX_REGEX,
+  cleanCodigoSuffixInput,
+  getCodigoValidation,
+} from '../utils/codigoValidation';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -81,6 +87,7 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = React.m
 
   // Form State
   const [codigoInput, setCodigoInput] = useState('');
+  const [codigoTouched, setCodigoTouched] = useState(false);
   const [ratingGeneral, setRatingGeneral] = useState<number>(0);
   const [hoverRating, setHoverRating] = useState<number | null>(null);
   const [criterios, setCriterios] = useState<CriteriosVoto>({
@@ -167,6 +174,7 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = React.m
     setCriterios({ saborCarne: 0, calidadPan: 0, salsasYToppings: 0, creatividad: 0 });
     setComentario('');
     setCodigoInput('');
+    setCodigoTouched(false);
     voteLockRef.current = false;
   }, [restaurante.id]);
 
@@ -519,13 +527,15 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = React.m
     }
   };
 
-  const CODIGO_PREFIJO = 'FOODFEST-';
-
   const handleCodigoChange = (val: string) => {
-    let v = val.toUpperCase().replace(/[^A-Z0-9-]/g, '');
-    if (v.startsWith(CODIGO_PREFIJO)) v = v.slice(CODIGO_PREFIJO.length);
+    const v = cleanCodigoSuffixInput(val);
+    if (!v) {
+      setCodigoTouched(false);
+    }
     setCodigoInput(v);
   };
+
+  const codigoValidation = getCodigoValidation(codigoInput, codigoTouched);
 
   // Todos los errores de votación se muestran con SweetAlert2 + banner inline
   const showVoteError = (msg: string) => {
@@ -577,8 +587,15 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = React.m
       return;
     }
 
-    if (!/^[A-Z0-9]{2,8}(-[A-Z0-9]{2,8})?$/.test(cleanSuffix)) {
-      showVoteError('El formato del código no es válido. Debe ser similar a: FOODFEST-78SX-1JE o FOODFEST-CJXA-I0G.');
+    if (!cleanSuffix.includes('-')) {
+      setCodigoTouched(true);
+      showVoteError('Falta el guion (-) en tu código. Todo código tiene dos guiones (ej: FOODFEST-23B7-GA2).');
+      return;
+    }
+
+    if (!CODIGO_SUFFIX_REGEX.test(cleanSuffix)) {
+      setCodigoTouched(true);
+      showVoteError('El formato del código no es válido. Debe incluir dos guiones en total, como: FOODFEST-23B7-GA2 o FOODFEST-78SX-1JE.');
       return;
     }
 
@@ -674,7 +691,7 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = React.m
 
   const tieneErroresDeFormulario =
     currentUser &&
-    (usuarioPendienteVerificacion || ratingGeneral < 1 || Object.values(criterios).some((v) => !v || v < 1) || !codigoInput.trim());
+    (usuarioPendienteVerificacion || ratingGeneral < 1 || Object.values(criterios).some((v) => !v || v < 1) || !codigoValidation.isValid);
 
   const criteriosPendientesUI = Object.values(criterios).some((v) => !v || v < 1);
 
@@ -1531,7 +1548,13 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = React.m
                      <label className="block text-xs font-bold uppercase tracking-wider text-[#FFF9ED]">
                        2. Código Único de Mesa (Entregado con tu hamburguesa)
                      </label>
-                     <div className="flex items-stretch rounded-2xl bg-black border border-stone-800 focus-within:border-[#A40B03] focus-within:ring-1 focus-within:ring-[#A40B03] transition-all overflow-hidden disabled:opacity-60">
+                     <div className={`flex items-stretch rounded-2xl bg-black border transition-all overflow-hidden disabled:opacity-60 ${
+                       codigoValidation.status === 'missing-hyphen' || codigoValidation.status === 'invalid-format'
+                         ? 'border-red-500 ring-2 ring-red-500/40'
+                         : codigoValidation.status === 'valid'
+                           ? 'border-emerald-500/70 ring-1 ring-emerald-500/30'
+                           : 'border-stone-800 focus-within:border-[#A40B03] focus-within:ring-1 focus-within:ring-[#A40B03]'
+                     }`}>
                        <span className="flex items-center px-4 py-3 bg-[#A40B03]/15 border-r border-[#A40B03]/40 font-mono text-base tracking-widest font-black text-[#A40B03] select-none shrink-0">
                          FOODFEST-
                        </span>
@@ -1541,13 +1564,46 @@ export const RestaurantDetailView: React.FC<RestaurantDetailViewProps> = React.m
                          disabled={!currentUser || usuarioPendienteVerificacion}
                          value={codigoInput}
                          onChange={(e) => handleCodigoChange(e.target.value)}
-                         placeholder={currentUser ? "78SX-1JE" : "Inicia sesión con Google para ingresar el código"}
+                         onBlur={() => { if (codigoInput.trim()) setCodigoTouched(true); }}
+                         aria-invalid={codigoValidation.status === 'missing-hyphen' || codigoValidation.status === 'invalid-format'}
+                         placeholder={currentUser ? "23B7-GA2" : "Inicia sesión con Google para ingresar el código"}
                          className="flex-1 min-w-0 px-4 py-3 bg-transparent outline-none text-[#FFF9ED] font-mono text-base tracking-widest font-bold uppercase placeholder:text-stone-600 disabled:cursor-not-allowed"
                        />
                      </div>
                      <p className="text-[10px] text-stone-500 font-medium">
-                       El prefijo <span className="font-mono text-[#A40B03] font-bold">FOODFEST-</span> ya está incluido. Ejemplos válidos: FOODFEST-<span className="font-mono">CJXA-I0G</span>, FOODFEST-<span className="font-mono">78SX-1JE</span>
+                       El prefijo <span className="font-mono text-[#A40B03] font-bold">FOODFEST-</span> ya está incluido. Todo código tiene <strong>dos guiones (-)</strong>. Ejemplos válidos: FOODFEST-<span className="font-mono">23B7-GA2</span>, FOODFEST-<span className="font-mono">78SX-1JE</span>
                      </p>
+                     {(codigoValidation.status === 'missing-hyphen' || codigoValidation.status === 'invalid-format') && codigoValidation.message && (
+                       <motion.div
+                         role="alert"
+                         aria-live="polite"
+                         initial={{ opacity: 0, y: -4 }}
+                         animate={{ opacity: 1, y: 0 }}
+                         className="p-3 rounded-xl bg-red-950/85 border border-red-500/70 text-red-200 text-xs flex items-start gap-2.5 shadow-lg"
+                       >
+                         <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5 animate-pulse" />
+                         <div className="space-y-0.5">
+                           <p className="font-bold text-red-300">
+                             {codigoValidation.status === 'missing-hyphen'
+                               ? '¡Falta el guion (-) en el código!'
+                               : 'Formato de código inválido'}
+                           </p>
+                           <p className="leading-relaxed">{codigoValidation.message}</p>
+                         </div>
+                       </motion.div>
+                     )}
+                     {codigoValidation.status === 'hint' && codigoValidation.message && (
+                       <p className="text-[11px] text-amber-300/90 flex items-center gap-1.5 font-medium">
+                         <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                         <span>{codigoValidation.message}</span>
+                       </p>
+                     )}
+                     {codigoValidation.status === 'valid' && codigoValidation.message && (
+                       <p className="text-[11px] text-emerald-400 flex items-center gap-1.5 font-semibold">
+                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                         <span>{codigoValidation.message}</span>
+                       </p>
+                     )}
                    </div>
 
                   {/* Step 3: 5-Star General Rating */}

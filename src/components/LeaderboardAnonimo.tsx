@@ -3,7 +3,8 @@ import { motion } from 'motion/react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { Restaurante } from '../types';
-import { Trophy, Flame, ShieldCheck, Lock, Star, Sparkles, Award, Crown, ShieldX, ShieldAlert, Eye, EyeOff, PartyPopper } from 'lucide-react';
+import { QUALITY_WEIGHT_POINTS, VOLUME_WEIGHT_POINTS, rankRestaurantes } from '../utils/ranking';
+import { Trophy, Flame, ShieldCheck, Lock, Star, Sparkles, Award, Crown, ShieldX, ShieldAlert, Eye, EyeOff, PartyPopper, Scale } from 'lucide-react';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -21,16 +22,11 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = React.memo(
   const sectionRef = useRef<HTMLElement>(null);
 
   // Los restaurantes descalificados quedan completamente fuera del Leaderboard oficial en vivo
-  const sorted = useMemo(() => {
-    return [...restaurantes]
-      .filter(r => !r.descalificado)
-      .sort((a, b) => {
-        if (b.promedioRating === a.promedioRating) {
-          return b.votosCount - a.votosCount;
-        }
-        return b.promedioRating - a.promedioRating;
-      });
-  }, [restaurantes]);
+  // Ordenamiento en tiempo real (solo lectura) con Ponderación 70% Calidad + 30% Votos Válidos (0-100 pts)
+  const sorted = useMemo(
+    () => rankRestaurantes(restaurantes, { excludeDisqualified: true }),
+    [restaurantes]
+  );
 
   const rankById = useMemo(() => {
     const map = new Map<string, number>();
@@ -151,7 +147,8 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = React.memo(
             <div className="grid grid-cols-3 gap-1.5 sm:gap-6 items-end max-w-2xl mx-auto pt-6 [perspective:1000px]">
               {podiumList.map(({ item, rank, label, color, border, height }) => {
                 const isLeader = rank === 1;
-                const ratingFormatted = item.votosCount === 0 ? "0.00" : item.promedioRating.toFixed(2);
+                const scoreFormatted = item.votosCount === 0 ? "0.00" : item.scoreRanking.toFixed(2);
+                const starsFormatted = item.votosCount === 0 ? "0.00" : item.scoreStars.toFixed(2);
                 const displayIndex = rankById.get(item.id) ?? rank;
 
                 return (
@@ -206,9 +203,17 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = React.memo(
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1 bg-black/80 px-2.5 py-1 rounded-lg border border-stone-800 text-xs font-black text-[#FFF9ED]">
-                        <Star className="w-3 h-3 fill-[#A40B03] text-[#A40B03]" />
-                        <span>{ratingFormatted}</span>
+                      <div className="w-full space-y-1.5 pt-1">
+                        <div className="flex items-center justify-center gap-1.5 bg-black/80 px-2.5 py-1 rounded-lg border border-stone-800 text-xs font-black text-[#FFF9ED]" title="Estrellas Finales Oficiales">
+                          <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400 shrink-0" />
+                          <span>{starsFormatted}</span>
+                        </div>
+                        <div className="flex items-center justify-center gap-1 text-[10px] text-amber-300 font-mono">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-stone-950/90 border border-stone-800/80" title="Puntaje Oficial (0 a 100 pts)">
+                            <Award className="w-2.5 h-2.5 text-amber-400" />
+                            <span>{scoreFormatted} / 100 pts</span>
+                          </span>
+                        </div>
                       </div>
 
                     </div>
@@ -255,7 +260,8 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = React.memo(
 
               {remainingParticipants.map((item) => {
                 const rankNumber = rankById.get(item.id) ?? 0;
-                const ratingFormatted = item.votosCount === 0 ? "0.00" : item.promedioRating.toFixed(2);
+                const scoreFormatted = item.votosCount === 0 ? "0.00" : item.scoreRanking.toFixed(2);
+                const starsFormatted = item.votosCount === 0 ? "0.00" : item.scoreStars.toFixed(2);
 
                 return (
                   <div
@@ -309,13 +315,24 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = React.memo(
                       {/* Rating & Stats */}
                       <div className="flex items-center justify-between sm:justify-end gap-5 sm:gap-8 border-t sm:border-t-0 pt-3 sm:pt-0 border-stone-900">
                         
-                        <div className="text-right">
+                        <div className="text-left sm:text-right">
                           <div className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
-                            Puntuación
+                            Puntos (0–100)
                           </div>
-                          <div className="flex items-center gap-1 text-base sm:text-lg font-black text-[#FFF9ED]">
-                            <Star className="w-4 h-4 fill-[#A40B03] text-[#A40B03]" />
-                            <span>{ratingFormatted}</span>
+                          <div className="flex items-center sm:justify-end gap-1 text-sm sm:text-base font-bold text-stone-200 font-mono">
+                            <Award className="w-3.5 h-3.5 text-amber-400/80" />
+                            <span>{scoreFormatted}</span>
+                            <span className="text-[10px] font-semibold text-stone-400">pts</span>
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-400/90">
+                            Estrellas Finales
+                          </div>
+                          <div className="flex items-center justify-end gap-1 text-base sm:text-lg font-black text-[#FFF9ED] font-mono">
+                            <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                            <span>{starsFormatted}</span>
                           </div>
                         </div>
 
@@ -327,7 +344,7 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = React.memo(
                     <div className="mt-3.5 w-full bg-stone-950 rounded-full h-2 overflow-hidden border border-stone-800/80">
                       <motion.div
                         initial={{ width: 0 }}
-                        whileInView={{ width: `${Math.min(100, ((item.votosCount === 0 ? 0 : item.promedioRating) / 5) * 100)}%` }}
+                        whileInView={{ width: `${Math.min(100, item.votosCount === 0 ? 0 : item.scoreRanking)}%` }}
                         viewport={{ once: true }}
                         transition={{ duration: 0.8, ease: 'easeOut' }}
                         className={`h-full rounded-full ${resultadosRevelados ? 'bg-gradient-to-r from-[#A40B03] to-amber-500' : 'bg-stone-700'}`}
@@ -372,8 +389,9 @@ export const LeaderboardAnonimo: React.FC<LeaderboardAnonimoProps> = React.memo(
           )}
         </div>
 
+
         {/* Security & Audit badge */}
-        <div className="mt-10 p-5 rounded-2xl bg-black border border-stone-800/90 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-stone-400 shadow-md">
+        <div className="mt-4 p-5 rounded-2xl bg-black border border-stone-800/90 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-stone-400 shadow-md">
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-5 h-5 text-[#A40B03] shrink-0" />
             <span>{resultadosRevelados ? 'Resultados oficiales certificados por el Comité de Integridad Gastronómica.' : 'Actualizado automáticamente con cada transacción.'}</span>

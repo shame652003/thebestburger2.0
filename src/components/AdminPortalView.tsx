@@ -1,7 +1,13 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion } from 'motion/react';
 import Swal from 'sweetalert2';
-import { Restaurante, CodigoVoto, EstadisticasEvento, Patrocinador, RegistroCompraPatrocinador } from '../types';
+import { Restaurante, CodigoVoto, EstadisticasEvento, Patrocinador, RegistroCompraPatrocinador, CriteriosVoto } from '../types';
+import { QUALITY_WEIGHT_POINTS, VOLUME_WEIGHT_POINTS, VOLUME_SATURATION_K, rankRestaurantes } from '../utils/ranking';
+import {
+  CODIGO_PREFIJO,
+  cleanCodigoSuffixInput,
+  getCodigoValidation,
+} from '../utils/codigoValidation';
 
 import { QRCodeSVG } from 'qrcode.react';
 
@@ -59,7 +65,10 @@ import {
   TrendingUp,
   Users,
   Percent,
-  ArrowUpRight
+  ArrowUpRight,
+  Send,
+  CheckCircle2,
+  Ticket
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -91,7 +100,10 @@ import {
   verifyAdminSessionFirebase,
   logoutAdminFirebase,
   setResultadosReveladosFirebase,
-  setLeaderboardOcultoFirebase
+  setLeaderboardOcultoFirebase,
+  canjearCodigoManualComiteFirebase,
+  verificarEstadoCodigoComiteFirebase,
+  CommitteeCodeCheckResult
 } from '../services/firebaseService';
 import logoBlanco from '../img/logo blanco.svg';
 import logoRed from '../img/logo.svg';
@@ -357,11 +369,40 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [activeTab, setActiveTab] = useState<'stats' | 'generator' | 'entities' | 'sponsors' | 'gala' | 'architecture' | 'sponsor_audit'>('stats');
 
   // Generator form state
+  const [generatorSubTab, setGeneratorSubTab] = useState<'generate' | 'redeem'>('generate');
   const [selectedRestId, setSelectedRestId] = useState<string>(restaurantes[0]?.id || '');
   const [batchCount, setBatchCount] = useState<number>(300);
   const [batchPrefix, setBatchPrefix] = useState<string>('FOODFEST');
   const [isGeneratingCodes, setIsGeneratingCodes] = useState<boolean>(false);
   const [printRestId, setPrintRestId] = useState<string | null>(null);
+
+  // Manual Committee Code Redemption state
+  const [redeemRestId, setRedeemRestId] = useState<string>(restaurantes.find((r) => !r.descalificado)?.id || restaurantes[0]?.id || '');
+  const [redeemCorreo, setRedeemCorreo] = useState<string>('');
+  const [redeemCodigoInput, setRedeemCodigoInput] = useState<string>('');
+  const [redeemCodigoTouched, setRedeemCodigoTouched] = useState<boolean>(false);
+  const [redeemRating, setRedeemRating] = useState<number>(0);
+  const [redeemHoverRating, setRedeemHoverRating] = useState<number | null>(null);
+  const [redeemCriterios, setRedeemCriterios] = useState<CriteriosVoto>({
+    saborCarne: 0,
+    calidadPan: 0,
+    salsasYToppings: 0,
+    creatividad: 0,
+  });
+  const [redeemComentario, setRedeemComentario] = useState<string>('');
+  const [isCheckingRedeemCode, setIsCheckingRedeemCode] = useState<boolean>(false);
+  const [redeemCodeStatus, setRedeemCodeStatus] = useState<(CommitteeCodeCheckResult & { checkedCode: string }) | null>(null);
+  const [isRedeemingVote, setIsRedeemingVote] = useState<boolean>(false);
+  const [redeemError, setRedeemError] = useState<string | null>(null);
+  const [redeemSuccessHistory, setRedeemSuccessHistory] = useState<Array<{
+    codigo: string;
+    restauranteNombre: string;
+    correo: string;
+    rating: number;
+    votoId: string;
+    fecha: string;
+  }>>([]);
+  const redeemLockRef = useRef<boolean>(false);
 
   // Emergency codes top-up modal state
   const [emergencyTargetRest, setEmergencyTargetRest] = useState<Restaurante | null>(null);
@@ -655,7 +696,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
   // Main Dashboard (Metrics & Fraud) dynamic state
   const [statsViewMode, setStatsViewMode] = useState<'overview' | 'security' | 'table'>('overview');
-  const [chartMetric, setChartMetric] = useState<'votos' | 'rating'>('votos');
+  const [chartMetric, setChartMetric] = useState<'votos' | 'rating' | 'score'>('votos');
   const [fraudSearchQuery, setFraudSearchQuery] = useState<string>('');
   const [fraudFilterType, setFraudFilterType] = useState<string>('ALL');
   const [isRefreshingDashboard, setIsRefreshingDashboard] = useState<boolean>(false);
@@ -724,6 +765,211 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     }
   }, [restaurantes, selectedRestId, getRestGeneratedCount]);
 
+  useEffect(() => {
+    const activos = restaurantes.filter((r) => !r.descalificado);
+    if (activos.length === 0) return;
+    if (!redeemRestId || !activos.some((r) => r.id === redeemRestId)) {
+      setRedeemRestId(activos[0].id);
+    }
+  }, [restaurantes, redeemRestId]);
+
+  const CRITERIOS_COMITE_META: Array<{ key: keyof CriteriosVoto; label: string }> = [
+    { key: 'saborCarne', label: 'Sabor & Punto del Plato' },
+    { key: 'calidadPan', label: 'Textura & Presentación' },
+    { key: 'salsasYToppings', label: 'Salsas & Acompañamientos' },
+    { key: 'creatividad', label: 'Creatividad & Toque Autóctono' },
+  ];
+
+  const redeemCodigoValidation = getCodigoValidation(redeemCodigoInput, redeemCodigoTouched);
+
+  const handleRedeemCodigoChange = (val: string) => {
+    const v = cleanCodigoSuffixInput(val);
+    if (!v) {
+      setRedeemCodigoTouched(false);
+    }
+    setRedeemCodigoInput(v);
+    setRedeemCodeStatus(null);
+    setRedeemError(null);
+  };
+
+  const handleVerifyRedeemCode = async () => {
+    setRedeemError(null);
+    if (!redeemCodigoValidation.isValid) {
+      setRedeemCodigoTouched(true);
+      setRedeemError(redeemCodigoValidation.message || 'Ingresa un código válido con dos guiones (ej: FOODFEST-22B7-GA2).');
+      return;
+    }
+
+    const fullCode = `${CODIGO_PREFIJO}${redeemCodigoInput.trim().toUpperCase()}`;
+    setIsCheckingRedeemCode(true);
+    try {
+      const res = await verificarEstadoCodigoComiteFirebase(fullCode);
+      if (!res.success) {
+        setRedeemError(res.error || 'No se pudo consultar el código.');
+        return;
+      }
+      setRedeemCodeStatus({ ...res, checkedCode: fullCode });
+    } finally {
+      setIsCheckingRedeemCode(false);
+    }
+  };
+
+  const handleSubmitManualRedeem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRedeemError(null);
+
+    if (isRedeemingVote || redeemLockRef.current) return;
+
+    const targetRest = restaurantes.find((r) => r.id === redeemRestId);
+    if (!targetRest) {
+      setRedeemError('Selecciona un restaurante participante válido.');
+      return;
+    }
+    if (targetRest.descalificado) {
+      setRedeemError('Este restaurante está descalificado y no puede recibir votos.');
+      return;
+    }
+
+    const cleanEmail = redeemCorreo.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setRedeemError('Ingresa un correo electrónico válido del comensal.');
+      return;
+    }
+
+    const cleanSuffix = redeemCodigoInput.trim().toUpperCase();
+    if (!redeemCodigoValidation.isValid) {
+      setRedeemCodigoTouched(true);
+      setRedeemError(
+        redeemCodigoValidation.message ||
+          'El código debe incluir sus dos guiones (ej: FOODFEST-22B7-GA2).'
+      );
+      return;
+    }
+
+    if (redeemRating < 1) {
+      setRedeemError('Selecciona la Calificación Global en estrellas (1 a 5).');
+      return;
+    }
+
+    if (Object.values(redeemCriterios).some((v) => !v || v < 1)) {
+      setRedeemError('Califica los 4 Criterios Técnicos del Festival (mínimo 1 en cada criterio).');
+      return;
+    }
+
+    const fullCode = `${CODIGO_PREFIJO}${cleanSuffix}`;
+    const confirmacion = await Swal.fire({
+      ...SWAL_THEME,
+      title: 'Confirmar Canje Manual de Voto',
+      background: '#0F0F0F',
+      color: '#FFF9ED',
+      icon: 'question',
+      iconColor: '#D6A44B',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, Canjear y Registrar Voto',
+      cancelButtonText: 'Revisar Datos',
+      confirmButtonColor: '#A40B03',
+      cancelButtonColor: '#2a2a2a',
+      reverseButtons: true,
+      html: `
+        <div style="text-align:left;font-size:13px;line-height:1.6;">
+          <p>Se registrará un voto asistido para <strong style="color:#FFF9ED;">${targetRest.nombreHamburguesa}</strong> (<strong style="color:#A40B03;">${targetRest.nombre}</strong>):</p>
+          <ul style="margin:10px 0 0 18px;padding:0;color:#c8bdb2;">
+            <li>Código: <strong style="color:#FFF9ED;font-family:monospace;">${fullCode}</strong></li>
+            <li>Correo comensal: <strong style="color:#FFF9ED;font-family:monospace;">${cleanEmail}</strong></li>
+            <li>Calificación Global: <strong style="color:#FFF9ED;">${redeemRating} ★ de 5</strong></li>
+            <li>Sabor &amp; Punto: <strong style="color:#FFF9ED;">${redeemCriterios.saborCarne}/5</strong></li>
+            <li>Textura &amp; Presentación: <strong style="color:#FFF9ED;">${redeemCriterios.calidadPan}/5</strong></li>
+            <li>Salsas &amp; Acompañamientos: <strong style="color:#FFF9ED;">${redeemCriterios.salsasYToppings}/5</strong></li>
+            <li>Creatividad: <strong style="color:#FFF9ED;">${redeemCriterios.creatividad}/5</strong></li>
+          </ul>
+          <p style="margin-top:10px;font-size:11px;color:#8a8a8a;">El código se quemará atómicamente y sumará al puntaje oficial del restaurante.</p>
+        </div>`,
+    });
+
+    if (!confirmacion.isConfirmed) return;
+
+    redeemLockRef.current = true;
+    setIsRedeemingVote(true);
+
+    try {
+      const res = await canjearCodigoManualComiteFirebase({
+        codigoIngresado: fullCode,
+        restauranteId: targetRest.id,
+        correoCliente: cleanEmail,
+        ratingGeneral: redeemRating,
+        criterios: redeemCriterios,
+        comentario: redeemComentario,
+      });
+
+      if (!res.success) {
+        setRedeemError(res.message);
+        await Swal.fire({
+          ...SWAL_THEME,
+          title: 'No se pudo canjear el código',
+          text: res.message,
+          icon: 'error',
+          background: '#0F0F0F',
+          color: '#FFF9ED',
+          confirmButtonColor: '#A40B03',
+        });
+        return;
+      }
+
+      setStats((prev) => ({
+        ...prev,
+        totalVotos: (prev.totalVotos || 0) + 1,
+        totalCodigosUsados: (prev.totalCodigosUsados || 0) + 1,
+      }));
+
+      setCodigosByRestCache((prev) => {
+        const cached = prev[targetRest.id];
+        if (!cached) return prev;
+        return {
+          ...prev,
+          [targetRest.id]: cached.map((c) =>
+            c.codigo.toUpperCase() === fullCode ? { ...c, usado: true } : c
+          ),
+        };
+      });
+
+      setRedeemSuccessHistory((prev) => [
+        {
+          codigo: fullCode,
+          restauranteNombre: targetRest.nombre,
+          correo: cleanEmail,
+          rating: redeemRating,
+          votoId: res.votoId || '',
+          fecha: new Date().toLocaleTimeString(),
+        },
+        ...prev.slice(0, 9),
+      ]);
+
+      setRedeemCorreo('');
+      setRedeemCodigoInput('');
+      setRedeemCodigoTouched(false);
+      setRedeemRating(0);
+      setRedeemCriterios({ saborCarne: 0, calidadPan: 0, salsasYToppings: 0, creatividad: 0 });
+      setRedeemComentario('');
+      setRedeemCodeStatus(null);
+      onRestaurantesUpdated();
+
+      await Swal.fire({
+        ...SWAL_THEME,
+        title: '¡Código Canjeado y Voto Registrado!',
+        html: `<p style="font-size:13px;">El voto de <strong style="font-family:monospace;color:#D6A44B;">${cleanEmail}</strong> con código <strong style="font-family:monospace;">${fullCode}</strong> fue acreditado a <strong>${targetRest.nombre}</strong>.</p>`,
+        icon: 'success',
+        background: '#0F0F0F',
+        color: '#FFF9ED',
+        confirmButtonColor: '#A40B03',
+        timer: 3200,
+        timerProgressBar: true,
+      });
+    } finally {
+      redeemLockRef.current = false;
+      setIsRedeemingVote(false);
+    }
+  };
+
   const refreshAllData = async () => {
     const [s, f] = await Promise.all([
       getStatsFirebase(),
@@ -765,8 +1011,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               <ul style="margin: 6px 0 0 16px; padding: 0; font-size: 12px; color: #e7e5e4; line-height: 1.6;">
                 <li>El <strong>Leaderboard Público</strong> dejará de ser anónimo.</li>
                 <li>Se revelarán las fotos, nombres de hamburguesas y marcas reales de todos los participantes.</li>
-                <li>Se activará el <strong>Podio de Campeones (Oro, Plata y Bronce)</strong> con su calificación en estrellas para todos los visitantes.</li>
-                <li>La cantidad exacta de votos se mantendrá como métrica interna y confidencial para el Comité.</li>
+                <li>Se activará el <strong>Podio de Campeones (Oro, Plata y Bronce)</strong> mostrando únicamente <strong>Puntos (0–100 pts)</strong> y <strong>Estrellas Finales (★)</strong>, manteniendo confidenciales la cantidad exacta de votos y el promedio base.</li>
               </ul>
             </div>
             <p style="font-size: 11px; color: #a8a29e;">Esta acción se puede revertir en cualquier momento desde este mismo panel si lo consideras necesario.</p>
@@ -1777,12 +2022,10 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     }
   };
 
-  const sortedRestaurantes = [...restaurantes].sort((a, b) => {
-    if (b.promedioRating === a.promedioRating) {
-      return b.votosCount - a.votosCount;
-    }
-    return b.promedioRating - a.promedioRating;
-  });
+  const sortedRestaurantes = useMemo(
+    () => rankRestaurantes(restaurantes),
+    [restaurantes]
+  );
 
   if (isRestoringSession) {
     return (
@@ -3329,7 +3572,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
             <BarChart3 className="w-4 h-4" /> <span>Métricas & Fraude</span>
           </button>
           <button onClick={() => setActiveTab('generator')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl transition-all ${activeTab === 'generator' ? 'bg-[#A40B03] text-[#FFF9ED] shadow-[0_0_15px_rgba(164,11,3,0.35)] border border-[#A40B03]/60' : 'text-stone-400 hover:bg-stone-900'}`}>
-            <QrCode className="w-4 h-4" /> <span>Generador Códigos</span>
+            <QrCode className="w-4 h-4" /> <span>Códigos &amp; Canje</span>
           </button>
           <button onClick={() => setActiveTab('gala')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl transition-all ${activeTab === 'gala' ? 'bg-[#A40B03] text-[#FFF9ED] shadow-[0_0_15px_rgba(164,11,3,0.35)] border border-[#A40B03]/60' : 'text-stone-400 hover:bg-stone-900'}`}>
             <Trophy className="w-4 h-4" /> <span>Gala Oficial</span>
@@ -3596,11 +3839,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       {liderActual && liderActual.votosCount > 0 ? liderActual.nombreHamburguesa : 'En espera'}
                     </div>
                     <div className="text-[11px] text-stone-400 truncate mt-0.5">
-                      {liderActual && liderActual.votosCount > 0 ? `${liderActual.nombre} (${liderActual.promedioRating.toFixed(2)} ★)` : 'Sin votos emitidos'}
+                      {liderActual && liderActual.votosCount > 0 ? `${liderActual.nombre} (Base ${liderActual.promedioRating.toFixed(2)}/5)` : 'Sin votos emitidos'}
                     </div>
                   </div>
                   <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-600/30 text-amber-300 font-mono inline-block">
-                    {liderActual && liderActual.votosCount > 0 ? `${liderActual.votosCount} votos auditados` : 'Rank #1 provisional'}
+                    {liderActual && liderActual.votosCount > 0 ? `${liderActual.scoreStars.toFixed(2)} ★ • ${liderActual.scoreRanking.toFixed(2)} pts • ${liderActual.votosCount} v` : 'Rank #1 provisional'}
                   </span>
                 </div>
 
@@ -3700,6 +3943,17 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         >
                           Rating Promedio (★)
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setChartMetric('score')}
+                          className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
+                            chartMetric === 'score'
+                              ? 'bg-emerald-700 text-white'
+                              : 'text-stone-400 hover:text-white'
+                          }`}
+                        >
+                          Score Ponderado
+                        </button>
                       </div>
                     </div>
 
@@ -3721,7 +3975,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             axisLine={false} 
                           />
                           <YAxis 
-                            domain={chartMetric === 'rating' ? [0, 5] : ['auto', 'auto']}
+                            domain={chartMetric === 'votos' ? ['auto', 'auto'] : chartMetric === 'score' ? [0, 100] : [0, 5]}
                             tick={{ fill: '#a8a29e', fontSize: 11 }} 
                             tickLine={false} 
                             axisLine={false} 
@@ -3737,13 +3991,21 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             itemStyle={{ color: '#FFF9ED' }}
                             cursor={{ fill: '#1a1a1a' }}
                             formatter={(value: any) => [
-                              chartMetric === 'rating' ? `${Number(value).toFixed(2)} ★` : `${value} votos`,
-                              chartMetric === 'rating' ? 'Calificación' : 'Votos Registrados'
+                              chartMetric === 'rating'
+                                ? `${Number(value).toFixed(2)} ★`
+                                : chartMetric === 'score'
+                                  ? `${Number(value).toFixed(2)} / 100 pts`
+                                  : `${value} votos`,
+                              chartMetric === 'rating'
+                                ? 'Calificación (R)'
+                                : chartMetric === 'score'
+                                  ? 'Score 70/30 (0–100)'
+                                  : 'Votos Registrados (v)'
                             ]}
                           />
                           <Bar 
-                            dataKey={chartMetric === 'rating' ? 'promedioRating' : 'votosCount'} 
-                            fill={chartMetric === 'rating' ? '#D97706' : '#A40B03'} 
+                            dataKey={chartMetric === 'rating' ? 'promedioRating' : chartMetric === 'score' ? 'scoreRanking' : 'votosCount'} 
+                            fill={chartMetric === 'rating' ? '#D97706' : chartMetric === 'score' ? '#059669' : '#A40B03'} 
                             radius={[6, 6, 0, 0]} 
                           />
                         </BarChart>
@@ -4080,17 +4342,32 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             </div>
 
                             <div className="text-left sm:text-right">
-                              <div className="text-[10px] text-stone-500 uppercase font-semibold">Votos</div>
+                              <div className="text-[10px] text-stone-500 uppercase font-semibold">Votos (v)</div>
                               <div className="font-mono font-bold text-[#FFF9ED]">
                                 {r.votosCount}
                               </div>
                             </div>
 
                             <div className="text-right min-w-[70px]">
-                              <div className="text-[10px] text-stone-500 uppercase font-semibold">Rating</div>
-                              <div className="font-mono font-black text-amber-400 flex items-center justify-end gap-1">
-                                <Star className="w-3.5 h-3.5 fill-amber-400" />
-                                <span>{r.votosCount === 0 ? "0.00" : r.promedioRating.toFixed(2)}</span>
+                              <div className="text-[10px] text-stone-500 uppercase font-semibold">Base (R)</div>
+                              <div className="font-mono font-semibold text-stone-400">
+                                {r.votosCount === 0 ? "0.00" : r.promedioRating.toFixed(2)}/5
+                              </div>
+                            </div>
+
+                            <div className="text-right min-w-[95px]">
+                              <div className="text-[10px] text-emerald-400 uppercase font-semibold">Score (0–100)</div>
+                              <div className="font-mono font-black text-emerald-300 flex items-center justify-end gap-1">
+                                <Award className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>{r.votosCount === 0 ? "0.00" : r.scoreRanking.toFixed(2)}</span>
+                              </div>
+                            </div>
+
+                            <div className="text-right min-w-[85px]">
+                              <div className="text-[10px] text-amber-400 uppercase font-semibold">Estrellas</div>
+                              <div className="font-mono font-black text-amber-300 flex items-center justify-end gap-1">
+                                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                                <span>{r.votosCount === 0 ? "0.00" : r.scoreStars.toFixed(2)}</span>
                               </div>
                             </div>
                           </div>
@@ -4098,6 +4375,9 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       );
                     })}
                   </div>
+                  <p className="text-[11px] text-stone-400 pt-2 border-t border-stone-800/80">
+                    Ordenado por <strong className="text-[#FFF9ED]">Score 70/30 (0–100 pts)</strong>: <code className="text-stone-300">((R / 5) × {QUALITY_WEIGHT_POINTS}) + ((v / (v + {VOLUME_SATURATION_K})) × {VOLUME_WEIGHT_POINTS})</code>. <strong className="text-amber-300">Estrellas = Score / 20</strong>.
+                  </p>
                 </div>
               )}
 
@@ -4112,6 +4392,383 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
           return (
             <div className="space-y-6">
+
+              {/* Sub-navegación del módulo de Códigos & Canje Manual */}
+              <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[#0F0F0F] border border-stone-800 w-fit">
+                <button
+                  type="button"
+                  onClick={() => setGeneratorSubTab('generate')}
+                  className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    generatorSubTab === 'generate'
+                      ? 'bg-[#A40B03] text-[#FFF9ED] shadow-md border border-[#A40B03]/60'
+                      : 'text-stone-400 hover:text-stone-200 hover:bg-stone-900'
+                  }`}
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>Generar Lotes &amp; Tickets</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGeneratorSubTab('redeem')}
+                  className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    generatorSubTab === 'redeem'
+                      ? 'bg-[#A40B03] text-[#FFF9ED] shadow-md border border-[#A40B03]/60'
+                      : 'text-stone-400 hover:text-stone-200 hover:bg-stone-900'
+                  }`}
+                >
+                  <Ticket className="w-4 h-4" />
+                  <span>Canjear Código (Voto Manual)</span>
+                </button>
+              </div>
+
+              {generatorSubTab === 'redeem' && (() => {
+                const selectedRedeemRest = restaurantes.find((r) => r.id === redeemRestId);
+                const criteriosPendientesComite = Object.values(redeemCriterios).some((v) => !v || v < 1);
+                const cleanEmailPreview = redeemCorreo.trim().toLowerCase();
+                const emailValido = Boolean(cleanEmailPreview && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmailPreview));
+                const formIncompleto =
+                  !selectedRedeemRest ||
+                  Boolean(selectedRedeemRest.descalificado) ||
+                  !emailValido ||
+                  !redeemCodigoValidation.isValid ||
+                  redeemRating < 1 ||
+                  criteriosPendientesComite;
+
+                return (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    <form
+                      onSubmit={handleSubmitManualRedeem}
+                      className="lg:col-span-8 p-6 rounded-2xl bg-[#0F0F0F] border border-[#A40B03]/40 shadow-2xl space-y-6"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-stone-800">
+                        <div>
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#A40B03]/20 text-[#FFF9ED] border border-[#A40B03]/40 text-[11px] font-bold uppercase mb-2">
+                            <ShieldCheck className="w-3.5 h-3.5 text-[#A40B03]" />
+                            <span>Voto Asistido Comité • Flujo Directo Sin Registro</span>
+                          </div>
+                          <h3 className="text-lg sm:text-xl font-black text-[#FFF9ED]">
+                            Canjear Código de Mesa en Nombre del Comensal
+                          </h3>
+                          <p className="text-xs text-stone-400 mt-1">
+                            Registra directamente votos físicos entregados al comité usando las mismas validaciones, quema atómica de código y unicidad por correo del sistema en producción.
+                          </p>
+                        </div>
+                      </div>
+
+                      {redeemError && (
+                        <div className="p-3.5 rounded-xl bg-red-950/80 border border-red-500/60 text-red-200 text-xs flex items-start gap-2.5">
+                          <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                          <div>
+                            <strong className="font-bold">Validación: </strong>
+                            <span>{redeemError}</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 1. Restaurante */}
+                      <div className="space-y-2">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-[#FFF9ED]">
+                          1. Restaurante Participante
+                        </label>
+                        <select
+                          value={redeemRestId}
+                          onChange={(e) => {
+                            setRedeemRestId(e.target.value);
+                            setRedeemError(null);
+                          }}
+                          className="w-full px-3.5 py-3 rounded-xl bg-black border border-stone-800 focus:border-[#A40B03] outline-none text-[#FFF9ED] text-xs sm:text-sm font-semibold"
+                        >
+                          {restaurantes.map((r) => (
+                            <option key={r.id} value={r.id} disabled={Boolean(r.descalificado)}>
+                              {r.nombre} — {r.nombreHamburguesa} {r.descalificado ? '(DESCALIFICADO)' : `(${r.votosCount} votos)`}
+                            </option>
+                          ))}
+                        </select>
+                        {selectedRedeemRest && (
+                          <div className="p-3 rounded-xl bg-black border border-stone-800/90 flex items-center gap-3">
+                            <img
+                              src={selectedRedeemRest.logoUrl}
+                              alt={selectedRedeemRest.nombre}
+                              className="w-10 h-10 rounded-lg object-cover border border-[#A40B03]/50 shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-[#FFF9ED] truncate">
+                                {selectedRedeemRest.nombreHamburguesa}
+                              </p>
+                              <p className="text-[11px] text-stone-400 truncate">
+                                {selectedRedeemRest.nombre} • {selectedRedeemRest.votosCount} votos • ★ {selectedRedeemRest.promedioRating.toFixed(2)}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 2. Correo del cliente */}
+                      <div className="space-y-2">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-[#FFF9ED]">
+                          2. Correo Electrónico del Comensal (1 voto por correo por restaurante)
+                        </label>
+                        <div className="relative">
+                          <Mail className="w-4 h-4 text-stone-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="email"
+                            required
+                            value={redeemCorreo}
+                            onChange={(e) => {
+                              setRedeemCorreo(e.target.value);
+                              setRedeemError(null);
+                            }}
+                            placeholder="comensal@gmail.com"
+                            className="w-full pl-10 pr-4 py-3 rounded-xl bg-black border border-stone-800 focus:border-[#A40B03] outline-none text-[#FFF9ED] text-xs sm:text-sm placeholder:text-stone-600"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 3. Código Único de Mesa */}
+                      <div className="space-y-2">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-[#FFF9ED]">
+                          3. Código Único de Mesa
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <div className={`flex-1 flex items-stretch rounded-xl bg-black border transition-all overflow-hidden ${
+                            redeemCodigoValidation.status === 'missing-hyphen' || redeemCodigoValidation.status === 'invalid-format'
+                              ? 'border-red-500 ring-2 ring-red-500/40'
+                              : redeemCodigoValidation.status === 'valid'
+                                ? 'border-emerald-500/70 ring-1 ring-emerald-500/30'
+                                : 'border-stone-800 focus-within:border-[#A40B03]'
+                          }`}>
+                            <span className="flex items-center px-3.5 py-3 bg-[#A40B03]/15 border-r border-[#A40B03]/40 font-mono text-sm tracking-widest font-black text-[#A40B03] select-none shrink-0">
+                              FOODFEST-
+                            </span>
+                            <input
+                              type="text"
+                              required
+                              value={redeemCodigoInput}
+                              onChange={(e) => handleRedeemCodigoChange(e.target.value)}
+                              onBlur={() => { if (redeemCodigoInput.trim()) setRedeemCodigoTouched(true); }}
+                              aria-invalid={redeemCodigoValidation.status === 'missing-hyphen' || redeemCodigoValidation.status === 'invalid-format'}
+                              placeholder="22B7-GA2"
+                              className="flex-1 min-w-0 px-3.5 py-3 bg-transparent outline-none text-[#FFF9ED] font-mono text-sm tracking-widest font-bold uppercase placeholder:text-stone-600"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleVerifyRedeemCode}
+                            disabled={isCheckingRedeemCode || !redeemCodigoValidation.isValid}
+                            className="px-4 py-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-[#FFF9ED] border border-stone-700 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+                          >
+                            <Search className={`w-3.5 h-3.5 ${isCheckingRedeemCode ? 'animate-spin text-amber-400' : 'text-[#A40B03]'}`} />
+                            <span>{isCheckingRedeemCode ? 'Verificando...' : 'Verificar Código'}</span>
+                          </button>
+                        </div>
+                        <p className="text-[10px] text-stone-500">
+                          Todo código lleva <strong>dos guiones (-)</strong>. Ejemplos: <span className="font-mono text-stone-300">FOODFEST-22B7-GA2</span>, <span className="font-mono text-stone-300">FOODFEST-78SX-1JE</span>.
+                        </p>
+
+                        {(redeemCodigoValidation.status === 'missing-hyphen' || redeemCodigoValidation.status === 'invalid-format') && redeemCodigoValidation.message && (
+                          <div role="alert" className="p-3 rounded-xl bg-red-950/85 border border-red-500/70 text-red-200 text-xs flex items-start gap-2">
+                            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                            <span>{redeemCodigoValidation.message}</span>
+                          </div>
+                        )}
+                        {redeemCodigoValidation.status === 'hint' && redeemCodigoValidation.message && (
+                          <p className="text-[11px] text-amber-300/90 flex items-center gap-1.5">
+                            <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <span>{redeemCodigoValidation.message}</span>
+                          </p>
+                        )}
+                        {redeemCodigoValidation.status === 'valid' && redeemCodigoValidation.message && (
+                          <p className="text-[11px] text-emerald-400 flex items-center gap-1.5 font-semibold">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span>{redeemCodigoValidation.message}</span>
+                          </p>
+                        )}
+
+                        {redeemCodeStatus && (
+                          <div className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                            !redeemCodeStatus.exists || redeemCodeStatus.usado || (redeemCodeStatus.restauranteId && redeemCodeStatus.restauranteId !== redeemRestId)
+                              ? 'bg-amber-950/60 border-amber-500/60 text-amber-200'
+                              : 'bg-emerald-950/50 border-emerald-500/50 text-emerald-200'
+                          }`}>
+                            {!redeemCodeStatus.exists ? (
+                              <>
+                                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                                <span>El código <strong className="font-mono">{redeemCodeStatus.checkedCode}</strong> no existe en Firestore.</span>
+                              </>
+                            ) : redeemCodeStatus.usado ? (
+                              <>
+                                <ShieldAlert className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                                <span>
+                                  El código <strong className="font-mono">{redeemCodeStatus.checkedCode}</strong> ya fue usado
+                                  {redeemCodeStatus.usadoPor ? ` por ${redeemCodeStatus.usadoPor}` : ''}.
+                                </span>
+                              </>
+                            ) : redeemCodeStatus.restauranteId && redeemCodeStatus.restauranteId !== redeemRestId ? (
+                              <>
+                                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                                <span>
+                                  El código <strong className="font-mono">{redeemCodeStatus.checkedCode}</strong> está disponible, pero pertenece a <strong>{redeemCodeStatus.restauranteNombre || redeemCodeStatus.restauranteId}</strong> (no al restaurante seleccionado).
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                                <span>
+                                  Código <strong className="font-mono">{redeemCodeStatus.checkedCode}</strong> verificado: <strong>disponible</strong> para <strong>{redeemCodeStatus.restauranteNombre || selectedRedeemRest?.nombre}</strong>.
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 4. Calificación Global (5 estrellas) */}
+                      <div className="space-y-2 pt-2 border-t border-stone-800">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-[#FFF9ED]">
+                          4. Calificación Global {redeemRating > 0 ? `(${redeemRating} de 5 estrellas)` : '(Selecciona de 1 a 5 estrellas)'}
+                          {redeemRating < 1 && (
+                            <span className="ml-2 text-[10px] font-black text-amber-400 normal-case">• Obligatorio *</span>
+                          )}
+                        </label>
+                        <div className="flex items-center gap-2">
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <button
+                              key={star}
+                              type="button"
+                              onClick={() => setRedeemRating(star)}
+                              onMouseEnter={() => setRedeemHoverRating(star)}
+                              onMouseLeave={() => setRedeemHoverRating(null)}
+                              className="p-1.5 transition-transform hover:scale-110 active:scale-95 cursor-pointer"
+                            >
+                              <Star
+                                className={`w-7 h-7 transition-colors ${
+                                  (redeemHoverRating !== null ? star <= redeemHoverRating : star <= redeemRating)
+                                    ? 'fill-[#A40B03] text-[#A40B03] drop-shadow-[0_0_8px_rgba(164,11,3,0.5)]'
+                                    : 'text-stone-700 hover:text-stone-500'
+                                }`}
+                              />
+                            </button>
+                          ))}
+                          <span className="ml-2 font-bold text-base text-[#FFF9ED] font-mono">
+                            {redeemRating > 0 ? `${redeemRating}.0` : '0.0'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* 5. Criterios Técnicos del Festival */}
+                      <div className="space-y-3">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-stone-300">
+                          5. Criterios Técnicos del Festival
+                          {criteriosPendientesComite && (
+                            <span className="ml-2 text-[10px] font-black text-amber-400 normal-case">• Los 4 son obligatorios *</span>
+                          )}
+                        </label>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                          {CRITERIOS_COMITE_META.map(({ key, label }) => (
+                            <div key={key} className="p-3 rounded-xl bg-black border border-stone-800 space-y-1.5">
+                              <div className="flex justify-between text-xs font-semibold text-stone-300">
+                                <span>{label}</span>
+                                <span className={`font-bold font-mono ${redeemCriterios[key] > 0 ? 'text-[#A40B03]' : 'text-stone-600'}`}>
+                                  {redeemCriterios[key] > 0 ? `${redeemCriterios[key]}/5` : 'Sin calificar'}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min="0"
+                                max="5"
+                                value={redeemCriterios[key]}
+                                onChange={(e) => setRedeemCriterios((prev) => ({ ...prev, [key]: Number(e.target.value) }))}
+                                className="w-full accent-[#A40B03] cursor-pointer"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* 6. Comentario opcional */}
+                      <div className="space-y-2">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-stone-300">
+                          6. Comentario del Comensal (Opcional)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={redeemComentario}
+                          onChange={(e) => setRedeemComentario(e.target.value)}
+                          placeholder="Observación o reseña indicada por el cliente..."
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-black border border-stone-800 focus:border-[#A40B03] outline-none text-stone-200 text-xs resize-none placeholder:text-stone-600"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isRedeemingVote || formIncompleto}
+                        className="w-full py-3.5 rounded-xl font-extrabold text-[#FFF9ED] bg-gradient-to-r from-[#A40B03] via-[#BF0E05] to-[#7A0802] border border-[#A40B03]/60 hover:shadow-xl hover:shadow-[#A40B03]/30 transition-all flex items-center justify-center gap-2 text-sm disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {isRedeemingVote ? (
+                          <>
+                            <RefreshCw className="w-4 h-4 animate-spin" />
+                            <span>Canjeando código y guardando voto...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send className="w-4 h-4" />
+                            <span>Canjear Código y Registrar Voto Oficial</span>
+                          </>
+                        )}
+                      </button>
+                    </form>
+
+                    {/* Columna lateral: Reglas de integridad e historial reciente de la sesión */}
+                    <div className="lg:col-span-4 space-y-4">
+                      <div className="p-5 rounded-2xl bg-[#0F0F0F] border border-stone-800 space-y-3 text-xs text-stone-400">
+                        <h4 className="font-bold text-[#FFF9ED] flex items-center gap-2 text-sm">
+                          <ShieldCheck className="w-4 h-4 text-[#A40B03]" />
+                          <span>Garantías del Canje Manual</span>
+                        </h4>
+                        <ul className="space-y-2 leading-relaxed">
+                          <li>• El código debe existir en <code className="text-stone-300">codigos</code>, no haber sido usado y pertenecer al restaurante elegido.</li>
+                          <li>• Solo se permite <strong className="text-stone-200">1 voto por correo</strong> en cada restaurante (<code className="text-stone-300">votos_usuarios</code>).</li>
+                          <li>• Quema atómica en Firestore: actualiza el código, suma <strong className="text-stone-200">+1 voto</strong>, recalcula el promedio y registra el voto en <code className="text-stone-300">votos</code>.</li>
+                          <li>• No requiere registro previo ni login de Google por parte del cliente.</li>
+                        </ul>
+                      </div>
+
+                      <div className="p-5 rounded-2xl bg-[#0F0F0F] border border-stone-800 space-y-3">
+                        <h4 className="font-bold text-[#FFF9ED] text-sm flex items-center justify-between">
+                          <span>Canjes en esta Sesión</span>
+                          <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-stone-900 border border-stone-800 text-stone-300">
+                            {redeemSuccessHistory.length}
+                          </span>
+                        </h4>
+                        {redeemSuccessHistory.length === 0 ? (
+                          <p className="text-xs text-stone-500">
+                            Aún no has canjeado códigos en esta sesión.
+                          </p>
+                        ) : (
+                          <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                            {redeemSuccessHistory.map((item, idx) => (
+                              <div key={`${item.codigo}-${idx}`} className="p-3 rounded-xl bg-black border border-emerald-500/30 text-xs space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono font-bold text-emerald-400">{item.codigo}</span>
+                                  <span className="text-[10px] text-stone-500">{item.fecha}</span>
+                                </div>
+                                <p className="text-[#FFF9ED] font-semibold truncate">{item.restauranteNombre}</p>
+                                <div className="flex items-center justify-between text-[11px] text-stone-400">
+                                  <span className="font-mono truncate">{item.correo}</span>
+                                  <span className="text-amber-400 font-bold shrink-0">★ {item.rating}.0</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {generatorSubTab === 'generate' && (
+                <div className="space-y-6">
               
               {/* Form to generate new codes */}
               <form onSubmit={handleGenerateCodes} className="p-6 rounded-2xl bg-stone-900/90 border border-stone-800 space-y-5">
@@ -4439,6 +5096,9 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 </div>
               )}
 
+                </div>
+              )}
+
             </div>
           );
         })()}
@@ -4677,10 +5337,14 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   <Scale className="w-5 h-5 text-[#A40B03] shrink-0 mt-0.5" />
                   <div className="text-xs">
                     <strong className="text-sm font-bold text-[#FFF9ED] block">
-                      Criterio Oficial de Desempate en el Ranking
+                      Criterio Oficial 70/30 ({QUALITY_WEIGHT_POINTS}% Calidad + {VOLUME_WEIGHT_POINTS}% Votos) &amp; Cascada de Desempate
                     </strong>
                     <p className="text-stone-400 mt-0.5 leading-relaxed">
-                      1º Posiciona quien tenga <strong>mayor promedio de estrellas</strong>. 2º Si dos hamburguesas empatan en promedio exacto (ej. 4.90 ★ vs 4.90 ★), el desempate favorece a la propuesta con <strong>mayor cantidad total de votos auditados (<code className="text-[#FFF9ED]">votosCount</code>)</strong>, premiando la preferencia popular de más comensales reales.
+                      El posicionamiento oficial se calcula en una escala de <strong className="text-amber-300">0 a 100 puntos</strong> donde prima la excelencia gastronómica:{' '}
+                      <code className="text-[#FFF9ED]">Score = ((R / 5) × {QUALITY_WEIGHT_POINTS}) + ((v / (v + {VOLUME_SATURATION_K})) × {VOLUME_WEIGHT_POINTS})</code>, donde{' '}
+                      <code className="text-stone-300">R</code> es la calificación base promedio (hasta {QUALITY_WEIGHT_POINTS} pts) y{' '}
+                      <code className="text-stone-300">v</code> los votos válidos del restaurante (hasta {VOLUME_WEIGHT_POINTS} pts con curva asintótica que nunca se desborda aunque un local supere 100 o 300+ votos con lotes de emergencia). Las <strong className="text-amber-300">Estrellas Finales (★)</strong> equivalen directamente a <code className="text-stone-300">Score / 20</code> para mostrar la clasificación en escala 0–5 de forma ordenada.
+                      En caso de empate exacto en <code className="text-[#FFF9ED]">Score</code>, la cascada desempata en este orden estricto: <strong>1º</strong> mayor cantidad de votos (<code className="text-[#FFF9ED]">v</code>), <strong>2º</strong> mayor cantidad de votos de 5 estrellas (si disponible) y <strong>3º</strong> mayor promedio en <em>Sabor &amp; Punto</em> (si disponible).
                     </p>
                   </div>
                 </div>
@@ -4696,6 +5360,110 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
             </div>
 
+            {/* APARTADO OFICIAL DE GALA: ESTRELLAS FINALES & PUNTOS (VISTA PÚBLICA SIN VOTOS NI BASE) */}
+            <div className="p-6 rounded-2xl bg-gradient-to-b from-[#170D09] via-[#0F0F0F] to-[#0A0A0A] border border-amber-500/40 shadow-xl space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-stone-800 pb-3">
+                <div>
+                  <h3 className="text-lg font-black text-[#FFF9ED] flex items-center gap-2">
+                    <Star className="w-5 h-5 fill-amber-400 text-amber-400" />
+                    <span>Apartado de Gala • Estrellas Finales &amp; Puntos Oficiales</span>
+                  </h3>
+                  <p className="text-xs text-stone-400 mt-0.5">
+                    Vista limpia lista para premiación y pantalla pública: muestra únicamente la posición, los Puntos (0–100) y las Estrellas Finales (0–5 ★), sin exponer votos ni promedio base.
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-amber-950/50 border border-amber-500/30 text-amber-300 shrink-0">
+                  Escala Final: Puntos / 20 = ★
+                </span>
+              </div>
+
+              {(() => {
+                const galaActivos = sortedRestaurantes.filter((item) => !item.descalificado);
+                if (galaActivos.length === 0) {
+                  return (
+                    <div className="text-center py-6 text-stone-500 text-xs">
+                      No hay participantes activos para mostrar en la Gala.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {galaActivos.map((r, idx) => {
+                      const rankLabel = idx === 0 ? 'Oro' : idx === 1 ? 'Plata' : idx === 2 ? 'Bronce' : `#${idx + 1}`;
+                      const starsFormatted = r.votosCount === 0 ? '0.00' : r.scoreStars.toFixed(2);
+                      const scoreFormatted = r.votosCount === 0 ? '0.00' : r.scoreRanking.toFixed(2);
+                      const starFillPercent = r.votosCount === 0 ? 0 : Math.min(100, (r.scoreStars / 5) * 100);
+
+                      return (
+                        <div
+                          key={`gala-stars-${r.id}`}
+                          className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
+                            idx === 0
+                              ? 'bg-gradient-to-r from-[#A40B03]/25 via-black to-black border-amber-400/60'
+                              : idx < 3
+                                ? 'bg-stone-950/90 border-amber-600/30'
+                                : 'bg-black border-stone-800'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`w-9 h-9 rounded-lg flex items-center justify-center font-mono font-black text-xs shrink-0 ${
+                                idx === 0
+                                  ? 'bg-gradient-to-br from-amber-400 to-[#A40B03] text-black'
+                                  : idx === 1
+                                    ? 'bg-gradient-to-br from-slate-200 to-slate-500 text-black'
+                                    : idx === 2
+                                      ? 'bg-gradient-to-br from-amber-600 to-amber-900 text-white'
+                                      : 'bg-stone-900 border border-stone-800 text-stone-300'
+                              }`}
+                            >
+                              {idx === 0 ? <Crown className="w-4 h-4 text-amber-950" /> : `#${idx + 1}`}
+                            </div>
+                            <img
+                              src={r.fotoUrl || r.logoUrl}
+                              alt={r.nombreHamburguesa}
+                              className="w-10 h-10 rounded-lg object-cover border border-stone-800 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-[#FFF9ED] text-xs sm:text-sm truncate">
+                                  {r.nombreHamburguesa}
+                                </span>
+                                {idx < 3 && (
+                                  <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/30">
+                                    {rankLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-stone-400 truncate">
+                                {r.nombre}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0 space-y-1">
+                            <div className="flex items-center justify-end gap-1 text-base font-black text-[#FFF9ED] font-mono">
+                              <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                              <span>{starsFormatted}</span>
+                            </div>
+                            <div className="w-24 h-1.5 rounded-full bg-stone-900 overflow-hidden ml-auto border border-stone-800">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-[#A40B03] to-amber-400"
+                                style={{ width: `${starFillPercent}%` }}
+                              />
+                            </div>
+                            <div className="text-[10px] font-mono font-bold text-amber-300">
+                              {scoreFormatted} / 100 pts
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+
             {/* TABLA DE CLASIFICACIÓN DESANONIMIZADA OFICIAL */}
             <div className="p-6 rounded-2xl bg-[#0F0F0F] border border-[#A40B03]/40 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-stone-800 pb-3">
@@ -4704,7 +5472,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   <span>Tabla Consolidada de Posiciones • Food Fest 2026</span>
                 </h3>
                 <span className="text-xs text-stone-400">
-                  Ordenado por Promedio Oficial y Desempate de Votos
+                  Ordenado por Score 70/30 (70% Calidad + 30% Votos en 0–100 pts) y Desempate
                 </span>
               </div>
 
@@ -4785,20 +5553,36 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         </div>
 
                         {/* Scores & Statistics */}
-                        <div className="flex items-center justify-between sm:justify-end gap-6 border-t sm:border-t-0 pt-2 sm:pt-0 border-stone-900">
+                        <div className="flex items-center justify-between sm:justify-end gap-5 sm:gap-6 border-t sm:border-t-0 pt-2 sm:pt-0 border-stone-900">
                           
                           <div className="text-left sm:text-right">
-                            <div className="text-xs text-stone-500 uppercase font-semibold">Votos Válidos</div>
+                            <div className="text-[11px] text-stone-500 uppercase font-semibold">Votos (v)</div>
                             <div className="text-sm font-black text-stone-300 font-mono">
                               {r.votosCount} {r.votosCount === 1 ? 'voto' : 'votos'}
                             </div>
                           </div>
 
-                          <div className="text-right min-w-[90px]">
-                            <div className="text-xs text-stone-500 uppercase font-semibold">Promedio</div>
+                          <div className="text-right min-w-[75px]">
+                            <div className="text-[11px] text-stone-500 uppercase font-semibold">Base (R)</div>
+                            <div className="text-sm font-semibold text-stone-400 font-mono">
+                              {r.votosCount === 0 ? "0.00" : r.promedioRating.toFixed(2)}/5
+                            </div>
+                          </div>
+
+                          <div className="text-right min-w-[100px]">
+                            <div className="text-[11px] text-stone-400 uppercase font-semibold">Score (0–100)</div>
+                            <div className="text-sm sm:text-base font-bold text-stone-200 font-mono flex items-center justify-end gap-1">
+                              <Award className="w-3.5 h-3.5 text-amber-400/80" />
+                              <span>{r.votosCount === 0 ? "0.00" : r.scoreRanking.toFixed(2)}</span>
+                              <span className="text-[10px] font-semibold text-stone-400">pts</span>
+                            </div>
+                          </div>
+
+                          <div className="text-right min-w-[105px]">
+                            <div className="text-[11px] text-amber-400 uppercase font-semibold">Estrellas Finales</div>
                             <div className="text-base sm:text-lg font-black text-[#FFF9ED] font-mono flex items-center justify-end gap-1">
-                              <Star className="w-4 h-4 fill-[#A40B03] text-[#A40B03]" />
-                              <span>{r.votosCount === 0 ? "0.00" : r.promedioRating.toFixed(2)}</span>
+                              <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                              <span>{r.votosCount === 0 ? "0.00" : r.scoreStars.toFixed(2)}</span>
                             </div>
                           </div>
 
@@ -4808,6 +5592,9 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   })
                 )}
               </div>
+              <p className="text-[11px] text-stone-400 pt-2 border-t border-stone-800/80">
+                Fórmula aplicada en tiempo real sobre lectura: <code className="text-stone-300">Score = ((R / 5) × {QUALITY_WEIGHT_POINTS}) + ((v / (v + {VOLUME_SATURATION_K})) × {VOLUME_WEIGHT_POINTS})</code> (0–100 pts) y <strong className="text-amber-300">Estrellas Finales = Score / 20</strong> (escala 0–5 ★ ordenada).
+              </p>
             </div>
 
           </div>
