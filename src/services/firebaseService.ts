@@ -1663,6 +1663,7 @@ export const generateBatchCodesFirebase = async (params: {
   cantidad: number;
   prefijoLote?: string;
   esEmergencia?: boolean;
+  loteEmergenciaNumero?: number;
   motivoEmergencia?: string;
   existingCodes?: Set<string>;
 }): Promise<GenerateBatchResult> => {
@@ -1675,6 +1676,10 @@ export const generateBatchCodesFirebase = async (params: {
     const nuevosCodigos: CodigoVoto[] = [];
     const prefijo = (params.prefijoLote || "TOCUYO").trim().toUpperCase() || "TOCUYO";
     const esEmergencia = Boolean(params.esEmergencia);
+    const loteEmergenciaNumero =
+      esEmergencia && typeof params.loteEmergenciaNumero === "number" && params.loteEmergenciaNumero > 0
+        ? params.loteEmergenciaNumero
+        : undefined;
     const motivoEmergencia = params.motivoEmergencia?.trim() || undefined;
     // Lotes de emergencia usan 4+4 caracteres (FOODFEST-XXXX-YYYY), estructuralmente distintos
     // al lote inicial 4+3 (FOODFEST-XXXX-YYY) y compatibles con la validación de votación.
@@ -1706,7 +1711,9 @@ export const generateBatchCodesFirebase = async (params: {
           restauranteNombre: params.restauranteNombre,
           usado: false,
           creadoEn: createdAtIso,
-          ...(esEmergencia ? { esEmergencia: true } : {})
+          ...(esEmergencia ? { esEmergencia: true } : {}),
+          ...(loteEmergenciaNumero ? { loteEmergenciaNumero } : {}),
+          ...(esEmergencia && motivoEmergencia ? { motivoEmergencia } : {})
         };
 
         batch.set(newCodeRef, nuevoCodigo);

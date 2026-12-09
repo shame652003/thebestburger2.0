@@ -410,10 +410,10 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [emergencyBatchCountsByRest, setEmergencyBatchCountsByRest] = useState<Record<string, number>>({});
   const [emergencyBatchCount, setEmergencyBatchCount] = useState<number>(50);
   const [emergencyReason, setEmergencyReason] = useState<string>('');
-  const [emergencyConfirmWord, setEmergencyConfirmWord] = useState<string>('');
   const [emergencyError, setEmergencyError] = useState<string | null>(null);
   const [isCheckingEmergencyId, setIsCheckingEmergencyId] = useState<string | null>(null);
   const [isGeneratingEmergencyCodes, setIsGeneratingEmergencyCodes] = useState<boolean>(false);
+  const [printCodeFilter, setPrintCodeFilter] = useState<string>('all');
 
   // QR Mesa Multi-Card Print state (A4 / Carta)
   const [printTableRestId, setPrintTableRestId] = useState<string | null>(null);
@@ -728,7 +728,18 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     }
   }, [restaurantes, codigosByRestCache]);
 
-  const openPrintTickets = useCallback(async (restId: string, forceReload = false) => {
+  const isEmergencyCodeItem = (c: CodigoVoto): boolean =>
+    Boolean(c.esEmergencia) || /^[^-]+-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(c.codigo);
+
+  const getEmergencyBatchKey = (c: CodigoVoto): string => {
+    if (typeof c.loteEmergenciaNumero === 'number' && c.loteEmergenciaNumero > 0) {
+      return `emg-num-${c.loteEmergenciaNumero}`;
+    }
+    return `emg-ts-${(c.creadoEn || '').slice(0, 19)}`;
+  };
+
+  const openPrintTickets = useCallback(async (restId: string, forceReload = false, initialFilter = 'all') => {
+    setPrintCodeFilter(initialFilter);
     setPrintRestId(restId);
     if (!forceReload && codigosByRestCache[restId]) {
       return;
@@ -1489,8 +1500,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     }
   };
 
-  const EMERGENCY_CONFIRM_PHRASE = 'EMERGENCIA';
-  const EMERGENCY_AVAILABLE_THRESHOLD = 20;
+  const LOW_CODES_WARNING_THRESHOLD = 20;
 
   const handleOpenEmergencyModal = async (rest: Restaurante) => {
     if (isCheckingEmergencyId || isGeneratingEmergencyCodes) return;
@@ -1538,20 +1548,9 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         return;
       }
 
-      if (liveCounts.disponibles > EMERGENCY_AVAILABLE_THRESHOLD) {
-        await Swal.fire({
-          ...SWAL_THEME,
-          title: 'Aún hay códigos suficientes',
-          text: `${rest.nombre} todavía tiene ${liveCounts.disponibles} códigos disponibles en Firestore (de ${liveCounts.total} generados). El botón de emergencia se habilita cuando falten ${EMERGENCY_AVAILABLE_THRESHOLD} o menos códigos.`,
-          icon: 'warning',
-        });
-        return;
-      }
-
       setEmergencyLiveStats(liveCounts);
       setEmergencyBatchCount(50);
       setEmergencyReason('');
-      setEmergencyConfirmWord('');
       setEmergencyError(null);
       setEmergencyTargetRest(rest);
     } finally {
@@ -1571,13 +1570,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     }
 
     const motivo = emergencyReason.trim();
-    if (motivo.length < 10 || motivo.length > 200) {
-      setEmergencyError('Ingresa un motivo claro de emergencia (entre 10 y 200 caracteres).');
-      return;
-    }
-
-    if (emergencyConfirmWord.trim().toUpperCase() !== EMERGENCY_CONFIRM_PHRASE) {
-      setEmergencyError(`Escribe exactamente la palabra ${EMERGENCY_CONFIRM_PHRASE} para confirmar.`);
+    if (motivo.length > 200) {
+      setEmergencyError('El motivo no puede superar los 200 caracteres.');
       return;
     }
 
@@ -1585,29 +1579,24 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     const targetRest = emergencyTargetRest;
 
     try {
-      // Re-verificación ligera en vivo (1 lectura) para evitar duplicar lotes concurrentes
+      // Re-verificación ligera en vivo (1 lectura) para obtener el correlativo actual de emergencia
       const latestCounts = await getRestaurantLiveCodeCountsFirebase(targetRest.id);
       if (!latestCounts) {
         setEmergencyError('No se pudo validar el estado actual en Firestore. Intenta nuevamente.');
         return;
       }
 
-      if (latestCounts.disponibles > EMERGENCY_AVAILABLE_THRESHOLD) {
-        setCodigosCountsByRest((prev) => ({ ...prev, [targetRest.id]: latestCounts.total }));
-        setEmergencyBatchCountsByRest((prev) => ({ ...prev, [targetRest.id]: latestCounts.lotesEmergenciaCount }));
-        setEmergencyLiveStats(latestCounts);
-        setEmergencyError(`Se detectaron ${latestCounts.disponibles} códigos disponibles en Firestore. La emergencia solo aplica con ${EMERGENCY_AVAILABLE_THRESHOLD} o menos disponibles.`);
-        return;
-      }
+      const nextEmergencyBatchNumber = latestCounts.lotesEmergenciaCount + 1;
 
       // El formato 4+4 nunca colisiona con el lote inicial 4+3; solo leemos códigos previos
       // si ya existe al menos 1 lote de emergencia previo y no están en caché local.
       let existingCodesSet: Set<string> | undefined;
-      const cachedPrevCodes = codigosByRestCache[targetRest.id];
-      if (cachedPrevCodes) {
-        existingCodesSet = new Set(cachedPrevCodes.map((c) => c.codigo.toUpperCase()));
+      let baseCodesForCache = codigosByRestCache[targetRest.id];
+      if (baseCodesForCache) {
+        existingCodesSet = new Set(baseCodesForCache.map((c) => c.codigo.toUpperCase()));
       } else if (latestCounts.lotesEmergenciaCount > 0) {
         const fetchedPrev = await getCodigosByRestauranteFirebase(targetRest.id);
+        baseCodesForCache = fetchedPrev;
         existingCodesSet = new Set(fetchedPrev.map((c) => c.codigo.toUpperCase()));
       }
 
@@ -1617,7 +1606,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         cantidad,
         prefijoLote: batchPrefix.trim().toUpperCase() || 'FOODFEST',
         esEmergencia: true,
-        motivoEmergencia: motivo,
+        loteEmergenciaNumero: nextEmergencyBatchNumber,
+        motivoEmergencia: motivo || `Lote de emergencia #${nextEmergencyBatchNumber}`,
         existingCodes: existingCodesSet
       });
 
@@ -1627,8 +1617,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       }
 
       // Actualizar caché y contadores localmente sin lecturas extra a Firestore
-      if (cachedPrevCodes) {
-        const mergedCodes = [...cachedPrevCodes, ...result.codigos].sort((a, b) => a.codigo.localeCompare(b.codigo));
+      if (baseCodesForCache) {
+        const mergedCodes = [...baseCodesForCache, ...result.codigos].sort((a, b) => a.codigo.localeCompare(b.codigo));
         setCodigosByRestCache((prev) => ({
           ...prev,
           [targetRest.id]: mergedCodes
@@ -1640,7 +1630,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       }));
       setEmergencyBatchCountsByRest((prev) => ({
         ...prev,
-        [targetRest.id]: latestCounts.lotesEmergenciaCount + 1
+        [targetRest.id]: nextEmergencyBatchNumber
       }));
       setStats((prev) => ({
         ...prev,
@@ -1648,18 +1638,20 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       }));
       setEmergencyTargetRest(null);
 
+      const createdBatchFilterKey = result.codigos[0] ? getEmergencyBatchKey(result.codigos[0]) : 'emergency';
+
       const swalRes = await Swal.fire({
         ...SWAL_THEME,
-        title: 'Lote de Emergencia Generado',
-        html: `Se emitieron <strong>${result.codigos.length}</strong> códigos nuevos y únicos para <strong>${escapeHtml(targetRest.nombre)}</strong>.<br/><span style="font-size:12px;color:#a8a29e;">Formato único: ${escapeHtml(result.codigos[0]?.codigo || '')}</span>`,
+        title: `Lote de Emergencia #${nextEmergencyBatchNumber} Generado`,
+        html: `Se emitieron <strong>${result.codigos.length}</strong> códigos nuevos y únicos para <strong>${escapeHtml(targetRest.nombre)}</strong> sin afectar los códigos anteriores.<br/><span style="font-size:12px;color:#a8a29e;">Formato nuevo (4+4): ${escapeHtml(result.codigos[0]?.codigo || '')}</span>`,
         icon: 'success',
         showCancelButton: true,
-        confirmButtonText: 'Ver Tickets PDF Ahora',
+        confirmButtonText: 'Ver Tickets Nuevos (PDF)',
         cancelButtonText: 'Cerrar',
       });
 
       if (swalRes.isConfirmed) {
-        void openPrintTickets(targetRest.id);
+        void openPrintTickets(targetRest.id, false, createdBatchFilterKey);
       }
     } finally {
       setIsGeneratingEmergencyCodes(false);
@@ -1669,8 +1661,20 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const handleExportCSV = () => {
     const cachedList = Object.values(codigosByRestCache).flat();
     const rows = [
-      ['ID_CODIGO', 'RESTAURANTE', 'ESTADO', 'CREADO_EN', 'MESA_MESERO'],
-      ...cachedList.map((c) => [c.codigo, c.restauranteNombre || c.restauranteId, c.usado ? 'USADO' : 'DISPONIBLE', c.creadoEn, c.meseroOMesa || 'N/A']),
+      ['ID_CODIGO', 'RESTAURANTE', 'TIPO_LOTE', 'ESTADO', 'CREADO_EN', 'MESA_MESERO'],
+      ...cachedList.map((c) => {
+        const tipoLote = isEmergencyCodeItem(c)
+          ? `EMERGENCIA${c.loteEmergenciaNumero ? ` #${c.loteEmergenciaNumero}` : ''} (4+4)`
+          : 'INICIAL (4+3)';
+        return [
+          c.codigo,
+          c.restauranteNombre || c.restauranteId,
+          tipoLote,
+          c.usado ? 'USADO' : 'DISPONIBLE',
+          c.creadoEn,
+          c.meseroOMesa || 'N/A',
+        ];
+      }),
     ];
     const csvContent = 'data:text/csv;charset=utf-8,' + rows.map((e) => e.join(',')).join('\n');
     const encodedUri = encodeURI(csvContent);
@@ -2159,12 +2163,55 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   if (printRestId) {
     const printRest = restaurantes.find(r => r.id === printRestId);
     const allRestCodes = codigosByRestCache[printRestId] || [];
-    // Solo códigos DISPONIBLES (no usados) para imprimir
-    const printCodes = allRestCodes
-      .filter(c => !c.usado)
-      .sort((a, b) => a.codigo.localeCompare(b.codigo));
+    const availableCodes = allRestCodes.filter(c => !c.usado);
+    const initialAvailable = availableCodes.filter(c => !isEmergencyCodeItem(c));
+    const emergencyAvailable = availableCodes.filter(c => isEmergencyCodeItem(c));
+
+    // Agrupar lotes de emergencia cronológicamente para diferenciar cada emisión nueva
+    const emergencyBatchMap = new Map<string, { key: string; label: string; creadoEn: string; codes: CodigoVoto[] }>();
+    emergencyAvailable.forEach((c) => {
+      const key = getEmergencyBatchKey(c);
+      const existing = emergencyBatchMap.get(key);
+      if (existing) {
+        existing.codes.push(c);
+      } else {
+        emergencyBatchMap.set(key, {
+          key,
+          label: c.loteEmergenciaNumero ? `Emergencia #${c.loteEmergenciaNumero}` : 'Emergencia',
+          creadoEn: c.creadoEn || '',
+          codes: [c],
+        });
+      }
+    });
+    const emergencyBatches = Array.from(emergencyBatchMap.values())
+      .sort((a, b) => a.creadoEn.localeCompare(b.creadoEn))
+      .map((batch, idx) => ({
+        ...batch,
+        label: batch.label === 'Emergencia' ? `Emergencia #${idx + 1}` : batch.label,
+      }));
+    const batchLabelByKey = new Map(emergencyBatches.map((b) => [b.key, b.label]));
+
+    const filteredAvailable =
+      printCodeFilter === 'initial'
+        ? initialAvailable
+        : printCodeFilter === 'emergency'
+          ? emergencyAvailable
+          : printCodeFilter !== 'all'
+            ? emergencyAvailable.filter((c) => getEmergencyBatchKey(c) === printCodeFilter)
+            : availableCodes;
+
+    // Solo códigos DISPONIBLES (no usados) del filtro seleccionado para imprimir
+    const printCodes = [...filteredAvailable].sort((a, b) => a.codigo.localeCompare(b.codigo));
     const totalDisponibles = printCodes.length;
-    const totalUsados = allRestCodes.length - totalDisponibles;
+    const totalUsados = allRestCodes.length - availableCodes.length;
+    const activeFilterTitle =
+      printCodeFilter === 'initial'
+        ? 'Solo Lote Inicial (Viejos 4+3)'
+        : printCodeFilter === 'emergency'
+          ? 'Solo Códigos de Emergencia (Nuevos 4+4)'
+          : printCodeFilter !== 'all'
+            ? `${batchLabelByKey.get(printCodeFilter) || 'Lote de Emergencia'} (Nuevos 4+4)`
+            : 'Todos los lotes disponibles';
     const totalPages = Math.ceil(totalDisponibles / 12);
     // 12 tickets por página A4 (3 columnas x 4 filas)
     const codePages: CodigoVoto[][] = [];
@@ -2200,8 +2247,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         `}</style>
         
         {/* Floating Controls (Hidden in Print) */}
-        <div className="no-print fixed bottom-6 right-6 z-50 flex flex-col items-end gap-3">
-          <div className="bg-black/95 backdrop-blur px-5 py-4 rounded-2xl shadow-2xl border border-stone-800 text-right space-y-1">
+        <div className="no-print fixed bottom-6 right-6 z-50 flex flex-col items-end gap-3 max-w-[92vw]">
+          <div className="bg-black/95 backdrop-blur px-5 py-4 rounded-2xl shadow-2xl border border-stone-800 text-right space-y-2">
             <div className="text-[10px] text-stone-400 uppercase tracking-wider font-bold">Tickets para</div>
             <div className="text-sm font-black text-[#FFF9ED]">{printRest?.nombre}</div>
             <div className="text-xs text-stone-400 font-mono">
@@ -2209,17 +2256,71 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 <span className="text-amber-300">Cargando códigos...</span>
               ) : (
                 <>
-                  <span className="text-emerald-400 font-black">{totalDisponibles}</span> disponibles
-                  {totalUsados > 0 && <span> · <span className="text-stone-500">{totalUsados}</span> usados excluidos</span>}
+                  <span className="text-emerald-400 font-black">{totalDisponibles}</span> en vista ·{' '}
+                  <span className="text-stone-300">{availableCodes.length}</span> disponibles totales
+                  {totalUsados > 0 && <span> · <span className="text-stone-500">{totalUsados}</span> usados</span>}
                 </>
               )}
             </div>
+            {!isLoadingPrintCodigos && availableCodes.length > 0 && (
+              <div className="flex flex-wrap justify-end gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPrintCodeFilter('all')}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
+                    printCodeFilter === 'all'
+                      ? 'bg-[#A40B03] text-[#FFF9ED] border-[#A40B03]'
+                      : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
+                  }`}
+                >
+                  Todos ({availableCodes.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintCodeFilter('initial')}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
+                    printCodeFilter === 'initial'
+                      ? 'bg-stone-100 text-stone-950 border-white'
+                      : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
+                  }`}
+                >
+                  Viejos / Inicial ({initialAvailable.length})
+                </button>
+                {emergencyAvailable.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPrintCodeFilter('emergency')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
+                      printCodeFilter === 'emergency'
+                        ? 'bg-amber-500 text-black border-amber-400'
+                        : 'bg-amber-950/60 text-amber-300 border-amber-500/40 hover:border-amber-400'
+                    }`}
+                  >
+                    Nuevos / Emergencia ({emergencyAvailable.length})
+                  </button>
+                )}
+                {emergencyBatches.length > 1 && emergencyBatches.map((batch) => (
+                  <button
+                    key={batch.key}
+                    type="button"
+                    onClick={() => setPrintCodeFilter(batch.key)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold border cursor-pointer transition-colors ${
+                      printCodeFilter === batch.key
+                        ? 'bg-amber-400 text-black border-amber-300'
+                        : 'bg-stone-900 text-amber-200 border-amber-500/30 hover:border-amber-400'
+                    }`}
+                  >
+                    {batch.label} ({batch.codes.length})
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="text-[11px] text-stone-500">
               {isLoadingPrintCodigos
                 ? 'Consultando lote del restaurante'
                 : totalDisponibles > 0
-                  ? `${totalPages} página${totalPages === 1 ? '' : 's'} A4 · 12 tickets por hoja`
-                  : 'Sin códigos por imprimir'}
+                  ? `${totalPages} página${totalPages === 1 ? '' : 's'} A4 · 12 tickets por hoja · ${activeFilterTitle}`
+                  : 'Sin códigos por imprimir en este filtro'}
             </div>
           </div>
           <div className="flex flex-wrap justify-end gap-3 bg-black p-4 rounded-2xl shadow-2xl border border-stone-800">
@@ -2291,7 +2392,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                     <div className="text-[11px] text-stone-500 font-semibold">
                       Página <span className="font-black text-stone-900">{pageIndex + 1}</span> de {totalPages}
                     </div>
-                    <div className="text-[10px] font-mono text-stone-400">{totalDisponibles} códigos disponibles</div>
+                    <div className="text-[10px] font-mono text-stone-400">{totalDisponibles} códigos · {activeFilterTitle}</div>
                   </div>
                 </div>
 
@@ -2299,9 +2400,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(3, 1fr)', gridTemplateRows: 'repeat(4, 1fr)' }}>
                   {pageCodes.map((c, i) => {
                     const globalIndex = pageIndex * 12 + i + 1;
+                    const isEmg = isEmergencyCodeItem(c);
+                    const emgLabel = isEmg ? (batchLabelByKey.get(getEmergencyBatchKey(c)) || 'EMERGENCIA') : 'LOTE INICIAL';
                     return (
-                      <div key={c.id} className="ticket relative border-2 border-dashed border-stone-800 rounded-xl px-2.5 pt-3 pb-2 flex flex-col items-center text-center bg-white overflow-hidden">
-                        <div className="absolute inset-x-0 top-0 h-1 bg-[#A40B03]" />
+                      <div key={c.id} className={`ticket relative border-2 border-dashed rounded-xl px-2.5 pt-3 pb-2 flex flex-col items-center text-center bg-white overflow-hidden ${isEmg ? 'border-amber-700' : 'border-stone-800'}`}>
+                        <div className={`absolute inset-x-0 top-0 h-1.5 ${isEmg ? 'bg-amber-500' : 'bg-[#A40B03]'}`} />
                         <div className="flex items-center justify-center gap-2 mt-0.5">
                           <img src={logoRed} alt="Food Fest 2026" className="h-7 w-auto object-contain" />
                           <span className="h-6 w-px bg-stone-300" />
@@ -2314,13 +2417,23 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         </div>
                         <div className="font-black text-[10px] uppercase tracking-wide text-stone-900 leading-tight mt-1 max-w-full truncate">{printRest?.nombre}</div>
                         <div className="text-[8px] text-stone-500 font-semibold max-w-full truncate">{printRest?.nombreHamburguesa}</div>
-                        <div className="border-2 border-stone-900 bg-stone-50 px-2 py-1.5 w-full rounded-md my-1.5">
-                          <div className="font-mono font-black text-base tracking-[0.15em] text-black leading-none break-all">{c.codigo}</div>
+                        <div className={`border-2 px-1.5 py-1.5 w-full rounded-md my-1.5 flex items-center justify-center ${isEmg ? 'border-amber-700 bg-amber-50/70' : 'border-stone-900 bg-stone-50'}`}>
+                          <div className={`font-mono font-black text-black leading-none whitespace-nowrap ${
+                            c.codigo.length >= 18
+                              ? 'text-[12.5px] tracking-[0.05em]'
+                              : 'text-[13.5px] tracking-[0.08em]'
+                          }`}>{c.codigo}</div>
                         </div>
                         <div className="text-[7.5px] text-stone-500 font-semibold leading-snug">Código único e intransferible • Válido para 1 voto</div>
                         <div className="flex items-center justify-between w-full mt-1.5 pt-1 border-t border-dotted border-stone-300">
                           <span className="text-[7px] font-mono text-stone-400">#{String(globalIndex).padStart(3, '0')}</span>
-                          <span className="text-[7px] font-black text-[#A40B03] uppercase tracking-wider">Food Fest 2026</span>
+                          <span className={`text-[6.5px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                            isEmg
+                              ? 'bg-amber-100 text-amber-900 border border-amber-400'
+                              : 'text-[#A40B03]'
+                          }`}>
+                            {isEmg ? emgLabel : 'Food Fest 2026 · Inicial'}
+                          </span>
                         </div>
                       </div>
                     );
@@ -4832,7 +4945,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       <Code2 className="w-5 h-5 text-[#A40B03]" /> <span>Códigos Generados por Restaurante</span>
                     </h3>
                     <p className="text-[11px] text-stone-500 mt-0.5">
-                      Cuando a un restaurante le queden {EMERGENCY_AVAILABLE_THRESHOLD} o menos códigos disponibles, se habilitará su botón de emergencia para emitir la cantidad adicional que necesites.
+                      Puedes emitir lotes de emergencia libremente en cualquier momento (sin esperar a que queden {LOW_CODES_WARNING_THRESHOLD}). Los códigos nuevos usan formato <span className="font-mono text-stone-300">FOODFEST-XXXX-YYYY</span> (4+4) para diferenciarse de los viejos (<span className="font-mono text-stone-300">4+3</span>) sin afectarlos.
                     </p>
                   </div>
                   <button
@@ -4869,34 +4982,44 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       : Math.min(totalGenerados, r.votosCount || 0);
                     const disponibles = Math.max(0, totalGenerados - usados);
                     const estaAgotado = totalGenerados > 0 && disponibles === 0;
-                    const habilitaEmergencia = totalGenerados > 0 && disponibles <= EMERGENCY_AVAILABLE_THRESHOLD;
+                    const alertaBajoStock = totalGenerados > 0 && disponibles <= LOW_CODES_WARNING_THRESHOLD;
+                    const puedeEmitirEmergencia = totalGenerados > 0 && !r.descalificado;
                     const lotesEmergencia = emergencyBatchCountsByRest[r.id] ?? (r.lotesEmergenciaCount || 0);
+                    const cachedInicialesCount = cachedCodes ? cachedCodes.filter((c) => !isEmergencyCodeItem(c)).length : null;
+                    const cachedEmergenciaCount = cachedCodes ? cachedCodes.filter((c) => isEmergencyCodeItem(c)).length : null;
                     const verificandoEste = isCheckingEmergencyId === r.id;
 
                     return (
-                      <div key={r.id} className={`p-4 rounded-xl bg-black border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${habilitaEmergencia ? 'border-amber-500/50' : 'border-stone-800'}`}>
+                      <div key={r.id} className={`p-4 rounded-xl bg-black border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${alertaBajoStock ? 'border-amber-500/50' : 'border-stone-800'}`}>
                         <div className="flex items-center gap-3">
                           <img src={r.logoUrl} alt={r.nombre} className="w-10 h-10 rounded-lg object-cover border border-[#A40B03]/40" />
                           <div>
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-bold text-[#FFF9ED]">{r.nombre}</span>
-                              {habilitaEmergencia && (
+                              {alertaBajoStock && (
                                 <span className={`px-2 py-0.5 rounded-full border text-[10px] font-black uppercase tracking-wider flex items-center gap-1 ${
                                   estaAgotado
                                     ? 'bg-red-950/80 border-red-500/50 text-red-300'
                                     : 'bg-amber-950/80 border-amber-500/50 text-amber-300'
                                 }`}>
                                   <AlertTriangle className={`w-3 h-3 ${estaAgotado ? 'text-red-400' : 'text-amber-400'}`} />
-                                  {estaAgotado ? 'Códigos Agotados' : `Quedan ${disponibles} códigos`}
+                                  {estaAgotado ? 'Códigos Agotados' : `Quedan ${disponibles} en sistema`}
                                 </span>
                               )}
                               {lotesEmergencia > 0 && (
-                                <span className="px-2 py-0.5 rounded-full bg-stone-900 border border-stone-700 text-stone-300 text-[10px] font-mono">
+                                <span className="px-2 py-0.5 rounded-full bg-amber-950/60 border border-amber-500/40 text-amber-300 text-[10px] font-mono">
                                   Emergencia ×{lotesEmergencia}
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-stone-400">Total generados: <span className="font-mono text-stone-200">{totalGenerados}</span></div>
+                            <div className="text-xs text-stone-400 flex flex-wrap items-center gap-x-2">
+                              <span>Total generados: <span className="font-mono text-stone-200">{totalGenerados}</span></span>
+                              {cachedInicialesCount !== null && cachedEmergenciaCount !== null && cachedEmergenciaCount > 0 && (
+                                <span className="text-[11px] font-mono text-stone-400">
+                                  (Viejos 4+3: <span className="text-stone-200">{cachedInicialesCount}</span> · Nuevos 4+4: <span className="text-amber-300">{cachedEmergenciaCount}</span>)
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
 
@@ -4908,18 +5031,18 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             </div>
                             <div className="flex flex-col items-center">
                               <span className="text-stone-500 uppercase text-[10px]">Disponibles</span>
-                              <span className={`font-mono text-sm font-bold ${habilitaEmergencia ? 'text-amber-400' : 'text-[#A40B03]'}`}>{disponibles}</span>
+                              <span className={`font-mono text-sm font-bold ${alertaBajoStock ? 'text-amber-400' : 'text-[#A40B03]'}`}>{disponibles}</span>
                             </div>
                           </div>
 
                           <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-                            {habilitaEmergencia && !r.descalificado && (
+                            {puedeEmitirEmergencia && (
                               <button
                                 type="button"
                                 onClick={() => void handleOpenEmergencyModal(r)}
                                 disabled={Boolean(isCheckingEmergencyId) || isGeneratingEmergencyCodes}
                                 className="w-full sm:w-auto px-4 py-2.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 text-amber-200 border border-amber-500/60 text-xs font-black transition-colors flex justify-center items-center gap-2 cursor-pointer disabled:opacity-50"
-                                title="Generar lote adicional de emergencia validado contra Firestore"
+                                title="Generar lote adicional de emergencia libremente (sin límite de 20)"
                               >
                                 {verificandoEste ? (
                                   <><RefreshCw className="w-4 h-4 animate-spin text-amber-300" /> <span>Verificando...</span></>
@@ -4956,12 +5079,10 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         </div>
                         <div>
                           <h4 className="font-extrabold text-[#FFF9ED] text-base">
-                            Reposición de Emergencia
+                            Nuevo Lote de Emergencia #{emergencyLiveStats.lotesEmergenciaCount + 1}
                           </h4>
                           <p className="text-xs text-amber-400 font-semibold">
-                            {emergencyLiveStats.disponibles === 0
-                              ? 'Códigos Agotados • Emisión Auditada'
-                              : `Quedan ${emergencyLiveStats.disponibles} códigos • Emisión Auditada`}
+                            Emisión libre sin límite de 20 • No altera códigos viejos
                           </p>
                         </div>
                       </div>
@@ -5034,32 +5155,37 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       </div>
 
                       <div className="space-y-1.5">
-                        <label className="block text-xs font-bold uppercase tracking-wider text-stone-300">
-                          Motivo de la Emergencia (Obligatorio):
+                        <label className="block text-xs font-bold uppercase tracking-wider text-stone-300 flex items-center justify-between">
+                          <span>Nota / Motivo (Opcional):</span>
+                          <span className="text-[10px] text-stone-500 font-mono">Auditoría interna</span>
                         </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            'Alta afluencia en mesa',
+                            'Tickets físicos sin voto aún',
+                            'Reposición preventiva',
+                          ].map((presetMotivo) => (
+                            <button
+                              key={presetMotivo}
+                              type="button"
+                              onClick={() => setEmergencyReason(presetMotivo)}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer ${
+                                emergencyReason === presetMotivo
+                                  ? 'bg-amber-600/30 border-amber-500 text-amber-200'
+                                  : 'bg-stone-950 border-stone-800 text-stone-400 hover:text-stone-200'
+                              }`}
+                            >
+                              {presetMotivo}
+                            </button>
+                          ))}
+                        </div>
                         <textarea
                           rows={2}
-                          required
                           maxLength={200}
                           value={emergencyReason}
                           onChange={(e) => setEmergencyReason(e.target.value)}
-                          placeholder="Ej: Alta afluencia de comensales, se agotaron los 300 tickets iniciales en mesa..."
+                          placeholder="Opcional: ej. Se entregaron todos los tickets físicos en mesa..."
                           className="w-full px-3.5 py-2 rounded-xl bg-black border border-stone-800 focus:border-amber-500 text-[#FFF9ED] text-xs outline-none resize-none"
-                        />
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-bold uppercase tracking-wider text-stone-300 flex items-center justify-between">
-                          <span>Confirmación de Seguridad:</span>
-                          <span className="text-[10px] text-amber-400 font-mono">Escribe {EMERGENCY_CONFIRM_PHRASE}</span>
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={emergencyConfirmWord}
-                          onChange={(e) => setEmergencyConfirmWord(e.target.value)}
-                          placeholder={EMERGENCY_CONFIRM_PHRASE}
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-black border border-stone-800 focus:border-amber-500 outline-none text-[#FFF9ED] text-xs font-mono tracking-widest uppercase"
                         />
                       </div>
 

@@ -58,6 +58,7 @@ export interface CodigoVoto {
   creadoEn: string;
   meseroOMesa?: string;
   esEmergencia?: boolean;
+  loteEmergenciaNumero?: number;
   motivoEmergencia?: string;
 }
 
